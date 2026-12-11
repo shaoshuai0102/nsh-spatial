@@ -1,0 +1,12 @@
+{
+  "name": "nsh-spatial",
+  "version": "0.1.0",
+  "description": "Vendor-neutral progressive Spatial XR multi-window & stage primitives for NSH (Native Shell)",
+  "type": "module",
+  "main": "./src/index.tsx",
+  "types": "./src/index.tsx",
+  "license": "Apache-2.0",
+  "peerDependencies": {
+    "nsh": ">=0.8.0"
+  }
+}

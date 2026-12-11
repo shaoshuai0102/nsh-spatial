@@ -1,0 +1,17 @@
+{
+  "name": "NSH Spatial Gallery",
+  "id": "io.nsh.spatial.sample",
+  "version": "0.1.0",
+  "build": 1,
+  "appearance": "dark",
+  "capabilities": {
+    "host": [
+      "spatial.window.configure",
+      "spatial.window.close",
+      "spatial.toolbar.set",
+      "spatial.stage.open",
+      "spatial.stage.update",
+      "spatial.stage.close"
+    ]
+  }
+}

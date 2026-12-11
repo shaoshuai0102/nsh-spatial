@@ -1,0 +1,23 @@
+# Gradle & Android
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Downloaded / generated upstream NSH runtime cache
+.cache/
+**/.nsh/
+nsh-compose-renderer/src/main/jniLibs/
+nsh-compose-renderer/libs/nsh-runtime-core.jar
+
+# Node / TypeScript
+node_modules/
+**/node_modules/
+packages/nsh-spatial/dist/
+
+# Secrets & keystores
+*.keystore
+*.jks

@@ -1,0 +1,32 @@
+[versions]
+agp = "8.7.3"
+kotlin = "2.0.21"
+picoBom = "6.3.4"
+coroutines = "1.9.0"
+media3 = "1.5.1"
+junit = "4.13.2"
+androidxCore = "1.15.0"
+androidxActivity = "1.10.1"
+androidxLifecycle = "2.8.7"
+nsh = "0.9.0"
+
+[libraries]
+pico-bom = { group = "com.pico.spatial", name = "bom", version.ref = "picoBom" }
+pico-core = { group = "com.pico.spatial.core", name = "core" }
+pico-ui-platform = { group = "com.pico.spatial.ui", name = "platform" }
+pico-ui-foundation = { group = "com.pico.spatial.ui", name = "foundation" }
+pico-ui-design = { group = "com.pico.spatial.ui", name = "design" }
+pico-tracking = { group = "com.pico.spatial.tracking", name = "tracking" }
+kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "androidxCore" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "androidxActivity" }
+androidx-lifecycle-runtime = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "androidxLifecycle" }
+media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
+media3-exoplayer-hls = { group = "androidx.media3", name = "media3-exoplayer-hls", version.ref = "media3" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
