@@ -17,10 +17,11 @@ import com.pico.spatial.ui.platform.MaterialHighlight
  * PICO OS 6.3+ implementation of [SpatialDecorator].
  *
  * Enriches NSH nodes rendered by `:nsh-compose-renderer` with native PICO Spatial UI effects:
- * 1. **Out-of-process gaze/ray hover (`Modifier.spatialHoverEffect`)** on every interactive button,
- *    chip, and media card — preserving eye-tracking privacy and zero-latency compositor feedback.
- * 2. **True 3D Z-axis elevation (`Modifier.offset(z = ...)`)**: maps explicit `elevationDp`,
- *    `nativeID = "nsh:z:<dp>"`, or card press/elevated surfaces to genuine binocular Z-depth pop-out.
+ * 1. **Out-of-process gaze/ray hover (`Modifier.spatialHoverEffect`)** on appropriately sized
+ *    interactive controls without bloating spatial node count or scaling full-screen backdrops.
+ * 2. **Explicit 3D Z-axis elevation (`Modifier.offset(z = ...)`)**: ONLY applied when explicitly
+ *    requested via `nativeID = "nsh:z:<dp>"` so generic 2D cards and banners never pop in front of
+ *    sticky headers, popups, dropdown menus, or sheets.
  * 3. **System frosted glass (`Modifier.backgroundMaterial`)**: maps `backdropBlurDp > 0` (or
  *    `nativeID = "nsh:glass:<thin|regular|thick|thickest>"`) to PICO Vibrant frosted glass while
  *    strictly avoiding double-stacking on the root of an already frosted-glass `WindowContainer`.
@@ -29,7 +30,6 @@ object PicoSpatialDecorator : SpatialDecorator {
 
     private const val Z_PREFIX = "nsh:z:"
     private const val GLASS_PREFIX = "nsh:glass:"
-    private const val CARD_TAG_HINT = "card"
 
     @Composable
     override fun decorateNode(
@@ -61,11 +61,10 @@ object PicoSpatialDecorator : SpatialDecorator {
             }
         }
 
-        // 2. True 3D Z-axis spatial pop-out (`Modifier.offset(z = ...)`)
-        val baseZ = resolveBaseElevationDp(node)
-        val pressBoost = if (isHoveredOrPressed && node.isInteractive) 8f else 0f
-        val targetZ = (baseZ + pressBoost).coerceIn(0f, 64f)
-        if (targetZ > 0f) {
+        // 2. Explicit 3D Z-axis spatial pop-out (`nativeID = "nsh:z:<dp>"` only — preserves 2D painter's order for popups/headers)
+        val explicitZ = resolveExplicitElevationDp(node)
+        if (explicitZ > 0f) {
+            val targetZ = explicitZ.coerceIn(0f, 64f)
             val animatedZ by animateDpAsState(targetValue = targetZ.dp, label = "nshSpatialZ")
             result = result.offset(z = animatedZ)
         }
@@ -79,33 +78,18 @@ object PicoSpatialDecorator : SpatialDecorator {
         node: NodeState,
         cornerRadiusDp: Float,
     ): Modifier {
-        // Out-of-process gaze & controller/hand-ray hover highlight + subtle spatial scale on media cards.
-        val isCardLike = isCardNode(node)
-        return if (isCardLike) {
-            modifier.spatialHoverEffect {
-                scale(if (it.isActive) 1.035f else 1f)
-            }
-        } else {
-            modifier.spatialHoverEffect()
-        }
+        val f = node.frame
+        // Skip zero/tiny nodes or full-window backdrops to prevent spatial node bloat and full-screen hover flash.
+        if (f.widthDp < 24f || f.heightDp < 24f) return modifier
+        if (f.widthDp > 640f && f.heightDp > 480f) return modifier
+        return modifier.spatialHoverEffect()
     }
 
-    private fun resolveBaseElevationDp(node: NodeState): Float {
+    private fun resolveExplicitElevationDp(node: NodeState): Float {
         val nativeId = node.nativeId
         if (nativeId != null && nativeId.startsWith(Z_PREFIX)) {
             nativeId.removePrefix(Z_PREFIX).toFloatOrNull()?.let { return it }
         }
-        val styleElevation = node.style?.elevationDp ?: 0f
-        if (styleElevation > 0f) return styleElevation
-        // Give interactive media cards a subtle baseline Z-depth so posters float off the glass plane.
-        if (node.isInteractive && isCardNode(node)) return 6f
         return 0f
-    }
-
-    private fun isCardNode(node: NodeState): Boolean {
-        val f = node.frame
-        if (f.widthDp >= 140f && f.heightDp >= 120f) return true
-        val tag = node.testId ?: node.nativeId ?: return false
-        return tag.contains(CARD_TAG_HINT, ignoreCase = true)
     }
 }

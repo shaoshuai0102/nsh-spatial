@@ -32,6 +32,7 @@ data class WindowDescriptor(
     val defaultHeightDp: Float = 800f,
     val frostedGlass: Boolean = true,
     val closeOnEscape: Boolean = true,
+    val ownerRootId: Int = 1,
 )
 
 /**
@@ -94,9 +95,9 @@ class AppWindowHost {
         activeWindows.add(main)
     }
 
-    fun onModalRootMounted(nodeId: Int, node: NodeState) {
+    fun onModalRootMounted(nodeId: Int, node: NodeState, ownerRootId: Int = 1) {
         val tag = node.nativeId ?: node.testId
-        val descriptor = resolveDescriptor(nodeId, tag, node.modalPresentation, node.modalCloseOnEscape)
+        val descriptor = resolveDescriptor(nodeId, tag, node.modalPresentation, node.modalCloseOnEscape, ownerRootId)
         val previous = windowsByNodeId.put(nodeId, descriptor)
         if (previous == null) {
             activeWindows.add(descriptor)
@@ -112,7 +113,7 @@ class AppWindowHost {
 
     fun onModalPropsUpdated(nodeId: Int, nativeId: String?) {
         val existing = windowsByNodeId[nodeId] ?: return
-        val updated = resolveDescriptor(nodeId, nativeId, 0, existing.closeOnEscape)
+        val updated = resolveDescriptor(nodeId, nativeId, 0, existing.closeOnEscape, existing.ownerRootId)
         if (updated != existing) {
             windowsByNodeId[nodeId] = updated
             val idx = activeWindows.indexOfFirst { it.rootNodeId == nodeId }
@@ -147,6 +148,7 @@ class AppWindowHost {
         nativeId: String?,
         presentation: Int,
         closeOnEscape: Boolean,
+        ownerRootId: Int,
     ): WindowDescriptor {
         if (nativeId != null && nativeId.startsWith(MEDIA_PREFIX)) {
             val key = nativeId.removePrefix(MEDIA_PREFIX).ifBlank { "media-$nodeId" }
@@ -160,6 +162,7 @@ class AppWindowHost {
                 defaultHeightDp = spec?.defaultHeightDp ?: 810f,
                 frostedGlass = false,
                 closeOnEscape = closeOnEscape,
+                ownerRootId = ownerRootId,
             )
         }
         if (nativeId != null && nativeId.startsWith(WINDOW_PREFIX)) {
@@ -174,6 +177,7 @@ class AppWindowHost {
                 defaultHeightDp = spec?.defaultHeightDp ?: 780f,
                 frostedGlass = spec?.frostedGlass ?: true,
                 closeOnEscape = closeOnEscape,
+                ownerRootId = ownerRootId,
             )
         }
         return WindowDescriptor(
@@ -182,8 +186,9 @@ class AppWindowHost {
             role = WindowRole.POPUP,
             defaultWidthDp = 640f,
             defaultHeightDp = 520f,
-            frostedGlass = true,
+            frostedGlass = false,
             closeOnEscape = closeOnEscape,
+            ownerRootId = ownerRootId,
         )
     }
 

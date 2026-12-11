@@ -31,6 +31,7 @@ class NodeTree(
 
     companion object {
         const val ROOT_ID = 1
+        private const val CANVAS_SLOT_BASE = 1000
         private const val COMPONENT_NUMBER = 70000
         private const val COMPONENT_COLOR = 140000
         private const val LAST_LOOK = 12
@@ -86,6 +87,10 @@ class NodeTree(
                 }
                 continue
             }
+            if (prop >= CANVAS_SLOT_BASE) {
+                node.setCanvasSlot(prop - CANVAS_SLOT_BASE, value)
+                continue
+            }
             if (prop <= LAST_LOOK) {
                 node.animated.set(prop, value)
             }
@@ -111,7 +116,8 @@ class NodeTree(
 
         // Modal roots (`NodeKinds.MODAL`) are independent window roots, not inline children of their parent box.
         if (child.kind == NodeKinds.MODAL) {
-            windowHost.onModalRootMounted(childId, child)
+            val ownerRootId = resolveEnclosingWindowRootId(parentId)
+            windowHost.onModalRootMounted(childId, child, ownerRootId)
             return
         }
 
@@ -210,7 +216,40 @@ class NodeTree(
         nodes[id]?.animated?.reset()
     }
 
-    override fun onGestures(id: Int, panAxis: Int, pinch: Boolean, rotation: Boolean) {}
+    override fun onGestures(id: Int, panAxis: Int, pinch: Boolean, rotation: Boolean) {
+        val node = nodes[id] ?: return
+        node.panAxis = panAxis
+        node.hasPinch = pinch
+        node.hasRotation = rotation
+    }
+
+    /** Returns `[nodeId, parentId, ..., windowRootId]` for native touch bubbling. */
+    fun ancestorPath(nodeId: Int): IntArray {
+        val path = ArrayList<Int>(16)
+        var cur: NodeState? = nodes[nodeId]
+        var guard = 0
+        while (cur != null && guard < 128) {
+            path.add(cur.id)
+            if (cur.id == ROOT_ID || cur.kind == NodeKinds.MODAL) break
+            cur = if (cur.parentId >= 0) nodes[cur.parentId] else null
+            guard++
+        }
+        return path.toIntArray()
+    }
+
+    private fun resolveEnclosingWindowRootId(startNodeId: Int): Int {
+        var cur: NodeState? = nodes[startNodeId]
+        var guard = 0
+        while (cur != null && guard < 128) {
+            val desc = windowHost.windowsByNodeId[cur.id]
+            if (desc != null && desc.role != com.longbridge.nsh.compose.window.WindowRole.POPUP) {
+                return desc.rootNodeId
+            }
+            cur = if (cur.parentId >= 0) nodes[cur.parentId] else null
+            guard++
+        }
+        return ROOT_ID
+    }
 
     override fun onViewProps(props: DecodedViewProps) {
         val node = nodes[props.id] ?: return
@@ -270,7 +309,10 @@ class NodeTree(
 
     override fun onInputContent(id: Int, xDp: Float, yDp: Float, widthDp: Float, heightDp: Float) {}
 
-    override fun onCanvas(id: Int, commands: IntArray, objects: Array<Any?>) {}
+    override fun onCanvas(id: Int, commands: IntArray, objects: Array<Any?>) {
+        val node = nodes[id] ?: return
+        node.setCanvasDrawing(commands, objects)
+    }
 
     override fun onComponent(id: Int, name: String) {
         val node = nodes[id] ?: return

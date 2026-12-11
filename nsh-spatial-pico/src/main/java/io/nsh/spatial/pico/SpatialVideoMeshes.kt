@@ -15,6 +15,9 @@ import kotlin.math.sin
  * Uses `MeshModel` + `MeshResource.createWithMeshModel` so 180° SBS equirectangular VR videos map
  * strictly onto the front hemisphere (`-90°..+90°` azimuth, `-90°..+90°` elevation) without being
  * stretched 2× around a full 360° sphere, and 2D Cinema videos project onto a gentle IMAX curved screen.
+ *
+ * Triangle winding is counter-clockwise (CCW) when viewed from the user at origin `(0, 0, 0)`
+ * looking forward along `-Z`, so front faces point inward (`+Z`) toward the viewer.
  */
 object SpatialVideoMeshes {
 
@@ -53,13 +56,13 @@ object SpatialVideoMeshes {
         val stride = slices + 1
         for (stack in 0 until stacks) {
             for (slice in 0 until slices) {
-                val i0 = stack * stride + slice
-                val i1 = i0 + 1
-                val i2 = i0 + stride
-                val i3 = i2 + 1
-                // Inward winding facing viewer at origin
-                indices.add(i0); indices.add(i1); indices.add(i2)
-                indices.add(i1); indices.add(i3); indices.add(i2)
+                val i0 = stack * stride + slice       // top-left
+                val i1 = i0 + 1                       // top-right
+                val i2 = i0 + stride                  // bottom-left
+                val i3 = i2 + 1                       // bottom-right
+                // CCW front-facing winding toward viewer at origin (+Z normal: (bot-top) x (right-top))
+                indices.add(i0); indices.add(i2); indices.add(i1)
+                indices.add(i1); indices.add(i2); indices.add(i3)
             }
         }
 
@@ -115,8 +118,9 @@ object SpatialVideoMeshes {
             val top1 = col + 1
             val bot0 = stride + col
             val bot1 = stride + col + 1
-            indices.add(top0); indices.add(top1); indices.add(bot0)
-            indices.add(top1); indices.add(bot1); indices.add(bot0)
+            // CCW front-facing winding toward viewer at origin (+Z normal)
+            indices.add(top0); indices.add(bot0); indices.add(top1)
+            indices.add(top1); indices.add(bot0); indices.add(bot1)
         }
 
         val halfW = widthMeters * 0.6f

@@ -83,9 +83,16 @@ class PicoStageVideoController {
         internal set
 
     var surfaceBinder: SurfaceBinder? = null
+    var onStageLifecycleChanged: ((active: Boolean) -> Unit)? = null
     var onHudEvent: ((action: String, value: Any?) -> Unit)? = null
 
     private var activeSurface: Surface? = null
+
+    internal fun notifyStageActive(active: Boolean) {
+        if (isStageActive == active) return
+        isStageActive = active
+        onStageLifecycleChanged?.invoke(active)
+    }
 
     fun updateFromProps(props: Map<*, *>) {
         (props["mode"] as? String)?.let { raw ->

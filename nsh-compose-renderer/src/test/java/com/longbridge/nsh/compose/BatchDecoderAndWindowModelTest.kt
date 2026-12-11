@@ -150,6 +150,118 @@ class BatchDecoderAndWindowModelTest {
         )
     }
 
+    @Test
+    fun `decodes canvas drawing commands, animates canvas slots, and tracks popup owner window`() {
+        val windowHost = AppWindowHost()
+        val tree = NodeTree(windowHost, jsonParser = { it })
+        val objects = arrayOf<Any?>("nsh:window:detail", "canvas-label")
+
+        val buf = ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN)
+        // Secondary window root 20
+        buf.putInt(MountOpcodes.CREATE); buf.putInt(20); buf.putInt(NodeKinds.MODAL)
+        writeMinimalViewProps(buf, id = 20, testIdIndex = -1, nativeIdIndex = 0)
+        buf.putInt(MountOpcodes.INSERT); buf.putInt(NodeTree.ROOT_ID); buf.putInt(20); buf.putInt(-1)
+
+        // Child view 21 inside secondary window 20, owning a transient popup modal 30
+        buf.putInt(MountOpcodes.CREATE); buf.putInt(21); buf.putInt(NodeKinds.VIEW)
+        buf.putInt(MountOpcodes.INSERT); buf.putInt(20); buf.putInt(21); buf.putInt(-1)
+        buf.putInt(MountOpcodes.CREATE); buf.putInt(30); buf.putInt(NodeKinds.MODAL)
+        buf.putInt(MountOpcodes.INSERT); buf.putInt(21); buf.putInt(30); buf.putInt(-1)
+
+        // Canvas node 40 with 3 int opcodes
+        buf.putInt(MountOpcodes.CREATE); buf.putInt(40); buf.putInt(NodeKinds.CANVAS)
+        buf.putInt(MountOpcodes.INSERT); buf.putInt(NodeTree.ROOT_ID); buf.putInt(40); buf.putInt(-1)
+        buf.putInt(MountOpcodes.CANVAS); buf.putInt(40); buf.putInt(3)
+        buf.putInt(11); buf.putInt(22); buf.putInt(33)
+
+        val bytes = ByteArray(buf.position())
+        buf.flip(); buf.get(bytes)
+        BatchDecoder.decode(bytes, objects, 1L, tree)
+
+        // Popup 30 opened inside secondary window 20 must report ownerRootId = 20
+        val popup = windowHost.windowsByNodeId[30]
+        assertNotNull(popup)
+        assertEquals(WindowRole.POPUP, popup!!.role)
+        assertEquals(20, popup.ownerRootId)
+
+        // Canvas commands stored and version incremented
+        val canvas = tree.get(40)!!
+        assertEquals(1, canvas.canvasVersion)
+        assertEquals(listOf(11, 22, 33), canvas.canvasCommands!!.toList())
+
+        // Animated canvas slot (prop = 1000 + slot)
+        val outputs = floatArrayOf(1f, Float.fromBits(40), 1002f, 0.75f)
+        tree.applyAnimationOutputs(outputs)
+        assertEquals(1, canvas.canvasSlotVersion)
+        assertEquals(0.75f, canvas.canvasSlots[2]!!, 0.0001f)
+    }
+
+    @Test
+    fun `decodes CSS linear gradient in VIEW_STYLE without stream misalignment`() {
+        val windowHost = AppWindowHost()
+        val tree = NodeTree(windowHost, jsonParser = { it })
+        val buf = ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN)
+
+        buf.putInt(MountOpcodes.CREATE); buf.putInt(50); buf.putInt(NodeKinds.VIEW)
+        buf.putInt(MountOpcodes.VIEW_STYLE)
+        buf.putInt(50) // id
+        buf.putInt(0xFF101218.toInt()) // background
+        repeat(4) { buf.putFloat(8f) } // radii
+        buf.putInt(0) // continuous
+        repeat(4) { buf.putFloat(0f) } // borderWidths
+        repeat(4) { buf.putInt(0) } // borderColors
+        buf.putInt(0) // borderStyle
+        buf.putFloat(1f) // opacity
+        buf.putInt(0) // overflow
+        repeat(8) { buf.putFloat(0f) } // tx, ty, sx, sy, rot, rotX, rotY, perspective
+        buf.putInt(0); buf.putInt(0) // hasTint, tintRaw
+        buf.putFloat(0f) // elevation
+        buf.putInt(0); buf.putFloat(0f); buf.putInt(0); buf.putFloat(0f) // originX/Y
+        buf.putInt(0) // backfaceHidden
+        buf.putInt(0) // hasClip
+        repeat(12) { buf.putFloat(0f) } // clipPath
+        buf.putInt(0) // shadowCount
+        // gradients: 1 angle linear gradient (180deg, 2 stops)
+        buf.putInt(1)
+        buf.putInt(0); buf.putFloat(180f); buf.putInt(0); buf.putInt(0)
+        buf.putInt(0) // repeating=false
+        buf.putInt(2) // 2 stops (non-written normalized)
+        buf.putInt(0x00000000); buf.putFloat(0f)
+        buf.putInt(0xEE000000.toInt()); buf.putFloat(1f)
+        buf.putInt(0) // masks count
+        // filters (hasMatrix + 20 floats + blur + hasShadow + 3 floats + 1 int)
+        buf.putInt(0); repeat(20) { buf.putFloat(0f) }; buf.putFloat(0f); buf.putInt(0); repeat(3) { buf.putFloat(0f) }; buf.putInt(0)
+        // backdrop filters
+        buf.putInt(0); repeat(20) { buf.putFloat(0f) }; buf.putFloat(12f); buf.putInt(0); repeat(3) { buf.putFloat(0f) }; buf.putInt(0)
+        buf.putInt(0) // blend
+        buf.putFloat(0f); buf.putInt(0); buf.putInt(0); buf.putFloat(0f) // outline
+        buf.putInt(0) // hidden
+        buf.putInt(0) // cursor
+        buf.putInt(0); buf.putFloat(0f); buf.putFloat(0f); buf.putInt(0) // transition
+        repeat(4) { buf.putFloat(0f) } // transitionEasing
+        buf.putInt(0); buf.putFloat(0f); buf.putFloat(0f) // keyframes
+        repeat(4) { buf.putFloat(0f) } // animationEasing
+        buf.putInt(0) // iterations
+
+        // Trailing FRAME proves exact byte alignment!
+        buf.putInt(MountOpcodes.FRAME); buf.putInt(50)
+        buf.putFloat(1f); buf.putFloat(2f); buf.putFloat(300f); buf.putFloat(150f)
+
+        val bytes = ByteArray(buf.position())
+        buf.flip(); buf.get(bytes)
+        BatchDecoder.decode(bytes, emptyArray(), 1L, tree)
+
+        val node = tree.get(50)!!
+        assertEquals(300f, node.frame.widthDp, 0.001f)
+        assertEquals(12f, node.style!!.backdropBlurDp, 0.001f)
+        assertEquals(1, node.style!!.gradients.size)
+        val grad = node.style!!.gradients[0]
+        assertEquals(0, grad.kind)
+        assertEquals(180f, grad.angle, 0.001f)
+        assertEquals(2, grad.colors.size)
+        assertEquals(0xEE000000.toInt(), grad.colors[1])
+    }
+
     private fun writeMinimalViewProps(
         buf: ByteBuffer,
         id: Int,

@@ -129,6 +129,36 @@ class NodeState(
     val componentProps = mutableStateMapOf<String, Any?>()
     var componentPropSlots: Array<String> = emptyArray()
 
+    // 2D vector Canvas drawing state (`NodeKinds.CANVAS` + Choreographer animated slots)
+    var canvasCommands: IntArray? = null
+        private set
+    var canvasObjects: Array<Any?>? = null
+        private set
+    var canvasVersion by mutableIntStateOf(0)
+        private set
+    var canvasSlotVersion by mutableIntStateOf(0)
+        private set
+    val canvasSlots = HashMap<Int, Float>(4)
+
+    // Gesture metadata
+    var panAxis by mutableIntStateOf(0)
+    var hasPinch by mutableStateOf(false)
+    var hasRotation by mutableStateOf(false)
+
+    fun setCanvasDrawing(commands: IntArray, objects: Array<Any?>) {
+        canvasCommands = commands
+        canvasObjects = objects
+        canvasVersion++
+    }
+
+    fun setCanvasSlot(slot: Int, value: Float) {
+        val prev = canvasSlots[slot]
+        if (prev == null || prev != value) {
+            canvasSlots[slot] = value
+            canvasSlotVersion++
+        }
+    }
+
     val pointerEvents: Int
         get() = viewProps?.pointerEvents ?: PointerEventsMode.AUTO
 
@@ -137,6 +167,10 @@ class NodeState(
 
     val testId: String?
         get() = viewProps?.testId
+
+    /** Whether this node subscribes to raw touch events (`Native.TOUCH = 39`). */
+    val wantsTouch: Boolean
+        get() = (eventsLow and (1L shl 39)) != 0L
 
     /** Whether this node listens to press / long-press / hover interactions. */
     val isInteractive: Boolean

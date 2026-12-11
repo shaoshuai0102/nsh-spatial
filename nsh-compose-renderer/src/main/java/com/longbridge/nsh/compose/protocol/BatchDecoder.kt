@@ -190,7 +190,7 @@ object BatchDecoder {
                 firstShadowColor = color
             }
         }
-        skipGradients(b) // gradients
+        val gradients = readGradients(b) // gradients
         skipGradients(b) // masks
         skipFilters(b) // filters
         val backdropBlurDp = readFiltersBlur(b) // backdrop
@@ -229,8 +229,84 @@ object BatchDecoder {
                 backdropBlurDp = backdropBlurDp,
                 boxShadowBlurDp = firstShadowBlur,
                 boxShadowColorArgb = firstShadowColor,
+                gradients = gradients,
             )
         )
+    }
+
+    private fun readGradients(b: ByteBuffer): List<DecodedGradient> {
+        val count = b.int
+        if (count <= 0) return emptyList()
+        val list = ArrayList<DecodedGradient>(count)
+        for (i in 0 until count) {
+            val kind = b.int
+            var angle = 0f
+            var right = false
+            var bottom = false
+            var circle = false
+            var size = 0
+            var gx = 0.5f
+            var gy = 0.5f
+            when (kind) {
+                0 -> {
+                    angle = b.float
+                    b.int
+                    b.int
+                }
+                1 -> {
+                    b.float
+                    right = b.int != 0
+                    bottom = b.int != 0
+                }
+                2 -> {
+                    circle = b.int != 0
+                    size = b.int
+                    gx = b.float
+                    gy = b.float
+                }
+                else -> {
+                    angle = b.float
+                    gx = b.float
+                    gy = b.float
+                }
+            }
+            val repeating = b.int != 0
+            val rawStops = b.int
+            val written = rawStops < 0
+            val stops = abs(rawStops)
+            val colors = IntArray(stops)
+            val positions = FloatArray(stops)
+            val units = if (written) IntArray(stops) else null
+            val values = if (written) FloatArray(stops) else null
+            for (k in 0 until stops) {
+                colors[k] = b.int
+                val v = b.float
+                if (written) {
+                    units!![k] = b.int
+                    values!![k] = v
+                } else {
+                    positions[k] = v
+                }
+            }
+            list.add(
+                DecodedGradient(
+                    kind = kind,
+                    angle = angle,
+                    right = right,
+                    bottom = bottom,
+                    circle = circle,
+                    size = size,
+                    x = gx,
+                    y = gy,
+                    repeating = repeating,
+                    colors = colors,
+                    positions = positions,
+                    units = units,
+                    values = values,
+                )
+            )
+        }
+        return list
     }
 
     private fun skipGradients(b: ByteBuffer) {

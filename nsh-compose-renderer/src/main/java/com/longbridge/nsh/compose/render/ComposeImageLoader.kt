@@ -39,6 +39,12 @@ class ComposeImageLoader(
     }
 
     private fun fetchBytes(uri: String): ByteArray? {
+        if (uri.startsWith("asset:/")) {
+            nshViewProvider()?.let { view ->
+                SpatialJniBridge.readAsset(view, uri)?.let { return it }
+            }
+            return null
+        }
         if (uri.startsWith("data:") || uri.startsWith("blob:")) {
             nshViewProvider()?.let { view ->
                 SpatialJniBridge.imageBytes(view, uri)?.let { return it }
@@ -50,7 +56,9 @@ class ComposeImageLoader(
             return null
         }
         if (uri.startsWith("file://")) {
-            val file = File(uri.removePrefix("file://"))
+            val rawPath = uri.removePrefix("file://")
+            val decoded = runCatching { android.net.Uri.parse(uri).path }.getOrNull()
+            val file = File(decoded ?: rawPath)
             return if (file.isFile) runCatching { file.readBytes() }.getOrNull() else null
         }
         if (uri.startsWith("http://") || uri.startsWith("https://")) {

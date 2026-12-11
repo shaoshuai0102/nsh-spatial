@@ -43,6 +43,22 @@ interface BatchConsumer {
     fun onBatchEnd(seq: Long) {}
 }
 
+data class DecodedGradient(
+    val kind: Int, // 0 = angle linear, 1 = corner linear, 2 = radial, 3 = conic
+    val angle: Float = 0f,
+    val right: Boolean = false,
+    val bottom: Boolean = false,
+    val circle: Boolean = false,
+    val size: Int = 0,
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    val repeating: Boolean = false,
+    val colors: IntArray,
+    val positions: FloatArray,
+    val units: IntArray? = null,
+    val values: FloatArray? = null,
+)
+
 data class DecodedStyle(
     val id: Int,
     val backgroundArgb: Int,
@@ -67,6 +83,7 @@ data class DecodedStyle(
     val backdropBlurDp: Float,
     val boxShadowBlurDp: Float,
     val boxShadowColorArgb: Int,
+    val gradients: List<DecodedGradient> = emptyList(),
 )
 
 data class DecodedText(

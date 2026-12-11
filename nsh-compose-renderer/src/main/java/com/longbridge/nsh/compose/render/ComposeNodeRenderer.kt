@@ -1,5 +1,6 @@
 package com.longbridge.nsh.compose.render
 
+import android.os.SystemClock
 import android.text.Layout
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -26,22 +27,30 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -56,18 +65,23 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.longbridge.nsh.SpatialJniBridge
 import com.longbridge.nsh.compose.protocol.NodeKinds
 import com.longbridge.nsh.compose.protocol.PointerEventsMode
 import com.longbridge.nsh.compose.tree.NodeState
 import com.longbridge.nsh.compose.tree.NodeTree
+import com.longbridge.nsh.compose.window.WindowRole
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
  * Renders an NSH window root (`rootNodeId`) natively in Jetpack Compose, reporting live window
- * bounds back to Taffy (`Native.resize` / `Native.rootSize`) and delegating spatial decorations
+ * bounds back to Taffy (`Native.resize` / `Native.rootSize`), hosting full-window `WindowRole.POPUP`
+ * overlays owned by this window in exact parent coordinates, and delegating spatial decorations
  * (gaze hover, Z-axis pop-out, frosted glass) through [LocalSpatialDecorator].
  */
 @Composable
@@ -75,6 +89,7 @@ fun NshWindowRootSurface(
     session: ComposeEngineSession,
     rootNodeId: Int = NodeTree.ROOT_ID,
     isFrostedGlassWindow: Boolean = true,
+    renderOwnedPopups: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -101,6 +116,30 @@ fun NshWindowRootSurface(
                 windowHeightDp = hDp,
             )
         }
+
+        // Render transient overlays/sheets/popups (`WindowRole.POPUP`) owned by this window at exact
+        // parent-window bounds so anchored menus, bottom sheets, readers, and backdrops align 1:1.
+        if (renderOwnedPopups) {
+            val ownedPopups = session.windowHost.activeWindows.filter {
+                it.role == WindowRole.POPUP && it.ownerRootId == rootNodeId
+            }
+            ownedPopups.forEachIndexed { idx, popup ->
+                key(popup.rootNodeId) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(100f + idx),
+                    ) {
+                        NshWindowRootSurface(
+                            session = session,
+                            rootNodeId = popup.rootNodeId,
+                            isFrostedGlassWindow = false,
+                            renderOwnedPopups = false,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -113,13 +152,25 @@ fun ComposeNodeSubtree(
     isFrostedGlassWindow: Boolean = false,
     windowWidthDp: Float = 0f,
     windowHeightDp: Float = 0f,
+    pointerEventsBlocked: Boolean = false,
 ) {
     val style = node.style
-    if (style?.hidden == true) return
+    if (style?.hidden == true) {
+        Box(modifier = Modifier.size(0.dp))
+        return
+    }
 
     val frame = node.frame
     val density = LocalDensity.current
     val decorator = LocalSpatialDecorator.current
+
+    val peMode = node.pointerEvents
+    val selfAcceptsPointer = !pointerEventsBlocked &&
+        peMode != PointerEventsMode.NONE &&
+        peMode != PointerEventsMode.BOX_NONE
+    val childrenBlockPointer = pointerEventsBlocked ||
+        peMode == PointerEventsMode.NONE ||
+        peMode == PointerEventsMode.BOX_ONLY
 
     val radii = style?.cornerRadiiDp
     val maxRadius = radii?.maxOrNull() ?: 0f
@@ -168,7 +219,7 @@ fun ComposeNodeSubtree(
         isRootOfGlassWindow = isWindowRoot && isFrostedGlassWindow,
     )
 
-    if (node.isInteractive && node.pointerEvents != PointerEventsMode.NONE) {
+    if (node.isInteractive && selfAcceptsPointer) {
         mod = decorator.decorateInteractive(mod, node, maxRadius)
     }
 
@@ -193,8 +244,8 @@ fun ComposeNodeSubtree(
     }
 
     // Background fill: on a frosted-glass spatial window, full-bleed opaque dark app backdrops
-    // (such as root `<Screen>` / `<AppShell>` wrappers) become translucent smoked glass so PICO OS 6's
-    // native `WindowContainer` passthrough blur shines through while keeping high text contrast!
+    // use high-contrast smoked glass (86% opacity) so text & cards stay vivid while preserving
+    // subtle PICO OS 6 glass edge luminance.
     val isFullWindowWrapper = isFrostedGlassWindow && (
         isWindowRoot || (
             windowWidthDp > 0f && windowHeightDp > 0f &&
@@ -209,11 +260,20 @@ fun ComposeNodeSubtree(
         val b = rawBg and 0xFF
         val isDarkOpaque = (rawBg ushr 24) >= 0xE8 && r <= 0x2C && g <= 0x30 && b <= 0x3C
         val bgColor = if (isFullWindowWrapper && isDarkOpaque) {
-            Color(rawBg).copy(alpha = 0.56f)
+            Color(rawBg).copy(alpha = 0.86f)
         } else {
             Color(rawBg)
         }
         mod = mod.background(bgColor, shape)
+    }
+
+    // CSS Gradients (linear, radial, conic)
+    val gradients = style?.gradients
+    if (!gradients.isNullOrEmpty()) {
+        val densityVal = density.density
+        mod = mod.drawBehind {
+            drawDecodedGradients(gradients, densityVal)
+        }
     }
 
     // Border
@@ -232,8 +292,71 @@ fun ComposeNodeSubtree(
         mod = mod.testTag(tag)
     }
 
+    // Raw touch event forwarding (`Native.TOUCH = 39`, used by progress scrubbers, drag sheets, etc.)
+    if (node.wantsTouch && selfAcceptsPointer) {
+        var rootOffsetX by remember(node.id) { mutableStateOf(0f) }
+        var rootOffsetY by remember(node.id) { mutableStateOf(0f) }
+        val densityVal = density.density
+        mod = mod
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInRoot()
+                rootOffsetX = pos.x
+                rootOffsetY = pos.y
+            }
+            .pointerInput(node.id, densityVal) {
+                awaitPointerEventScope {
+                    var activePointerId = -1
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: continue
+                        val localXDp = change.position.x / densityVal
+                        val localYDp = change.position.y / densityVal
+                        val pageXDp = (rootOffsetX + change.position.x) / densityVal
+                        val pageYDp = (rootOffsetY + change.position.y) / densityVal
+                        val uptime = SystemClock.uptimeMillis()
+                        when (event.type) {
+                            PointerEventType.Press -> {
+                                activePointerId = change.id.value.toInt().and(0x7fffffff).coerceAtLeast(1)
+                                val path = session.tree.ancestorPath(node.id)
+                                SpatialJniBridge.dispatchSingleTouch(
+                                    session.nshView, 0, activePointerId, node.id, path,
+                                    pageXDp, pageYDp, localXDp, localYDp, uptime,
+                                )
+                            }
+                            PointerEventType.Move -> {
+                                if (activePointerId >= 0) {
+                                    SpatialJniBridge.dispatchSingleTouch(
+                                        session.nshView, 1, activePointerId, node.id, null,
+                                        pageXDp, pageYDp, localXDp, localYDp, uptime,
+                                    )
+                                }
+                            }
+                            PointerEventType.Release -> {
+                                if (activePointerId >= 0) {
+                                    SpatialJniBridge.dispatchSingleTouch(
+                                        session.nshView, 2, activePointerId, node.id, null,
+                                        pageXDp, pageYDp, localXDp, localYDp, uptime,
+                                    )
+                                    activePointerId = -1
+                                }
+                            }
+                            else -> {
+                                if (activePointerId >= 0 && !change.pressed) {
+                                    SpatialJniBridge.dispatchSingleTouch(
+                                        session.nshView, 3, activePointerId, node.id, null,
+                                        pageXDp, pageYDp, localXDp, localYDp, uptime,
+                                    )
+                                    activePointerId = -1
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+    }
+
     // Pointer interaction (`PRESS`, `LONG_PRESS`)
-    if (node.isInteractive && node.pointerEvents != PointerEventsMode.NONE) {
+    if (node.isInteractive && selfAcceptsPointer) {
         val wantsLongPress = (node.eventsLow and (1L shl SpatialJniBridge.EVENT_LONG_PRESS)) != 0L
         mod = mod.combinedClickable(
             interactionSource = interactionSource,
@@ -266,11 +389,12 @@ fun ComposeNodeSubtree(
     }
 
     when (node.kind) {
-        NodeKinds.TEXT -> RenderTextNode(session, node, mod)
-        NodeKinds.IMAGE -> RenderImageNode(session, node, mod)
-        NodeKinds.SCROLL -> RenderScrollNode(session, node, mod)
+        NodeKinds.TEXT -> RenderTextNode(session, node, mod, childrenBlockPointer)
+        NodeKinds.IMAGE -> RenderImageNode(session, node, mod, childrenBlockPointer)
+        NodeKinds.CANVAS -> RenderCanvasNode(session, node, mod, childrenBlockPointer)
+        NodeKinds.SCROLL -> RenderScrollNode(session, node, mod, childrenBlockPointer)
         NodeKinds.INPUT -> RenderInputNode(session, node, mod)
-        NodeKinds.STACK -> RenderStackNode(session, node, mod, isFrostedGlassWindow, windowWidthDp, windowHeightDp)
+        NodeKinds.STACK -> RenderStackNode(session, node, mod, isFrostedGlassWindow, windowWidthDp, windowHeightDp, childrenBlockPointer)
         NodeKinds.COMPONENT -> RenderComponentNode(session, node, mod)
         else -> RenderBoxChildren(
             session = session,
@@ -279,11 +403,15 @@ fun ComposeNodeSubtree(
             propagateGlassBackdrop = isFullWindowWrapper,
             windowWidthDp = windowWidthDp,
             windowHeightDp = windowHeightDp,
+            pointerEventsBlocked = childrenBlockPointer,
         )
     }
 }
 
-/** Places children at exact Rust/Taffy `dp` coordinates (`x, y, width, height`). */
+/**
+ * Places visible children at exact Rust/Taffy `dp` coordinates (`x, y, width, height`).
+ * Filters hidden children BEFORE `Layout` so `measurables[index]` ALWAYS matches `visibleChildren[index]` 1:1.
+ */
 @Composable
 private fun RenderBoxChildren(
     session: ComposeEngineSession,
@@ -292,17 +420,25 @@ private fun RenderBoxChildren(
     propagateGlassBackdrop: Boolean = false,
     windowWidthDp: Float = 0f,
     windowHeightDp: Float = 0f,
+    pointerEventsBlocked: Boolean = false,
 ) {
     val childIds = node.children.toList()
     if (childIds.isEmpty()) {
         Box(modifier = modifier)
         return
     }
-    val childNodes = childIds.mapNotNull { session.tree.observableNodes[it] }
+    val visibleChildren = childIds.mapNotNull { id ->
+        val child = session.tree.observableNodes[id]
+        if (child != null && child.style?.hidden != true) child else null
+    }
+    if (visibleChildren.isEmpty()) {
+        Box(modifier = modifier)
+        return
+    }
     Layout(
         modifier = modifier,
         content = {
-            for (child in childNodes) {
+            for (child in visibleChildren) {
                 key(child.id) {
                     ComposeNodeSubtree(
                         session = session,
@@ -310,27 +446,84 @@ private fun RenderBoxChildren(
                         isFrostedGlassWindow = propagateGlassBackdrop,
                         windowWidthDp = windowWidthDp,
                         windowHeightDp = windowHeightDp,
+                        pointerEventsBlocked = pointerEventsBlocked,
                     )
                 }
             }
         }
     ) { measurables, constraints ->
-        val placeables = measurables.mapIndexed { index, measurable ->
-            val cf = childNodes[index].frame
+        val count = minOf(measurables.size, visibleChildren.size)
+        val placeables = ArrayList<androidx.compose.ui.layout.Placeable>(count)
+        for (index in 0 until count) {
+            val cf = visibleChildren[index].frame
             val cw = (cf.widthDp.coerceAtLeast(0f).dp.toPx()).roundToInt()
             val ch = (cf.heightDp.coerceAtLeast(0f).dp.toPx()).roundToInt()
-            measurable.measure(Constraints.fixed(cw, ch))
+            placeables.add(measurables[index].measure(Constraints.fixed(cw, ch)))
         }
         val selfW = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
         val selfH = if (constraints.hasBoundedHeight) constraints.maxHeight else 0
         layout(selfW, selfH) {
-            placeables.forEachIndexed { index, placeable ->
-                val cf = childNodes[index].frame
-                placeable.place(
+            for (index in 0 until count) {
+                val cf = visibleChildren[index].frame
+                placeables[index].place(
                     x = (cf.xDp.dp.toPx()).roundToInt(),
                     y = (cf.yDp.dp.toPx()).roundToInt(),
                 )
             }
+        }
+    }
+}
+
+/**
+ * Draws NSH 2D vector `<Canvas>` nodes via NSH's own [SpatialJniBridge.CanvasHandle] (`CanvasPainter`),
+ * guaranteeing 100% parity for all icons, spinners, custom shapes, and animated progress bars.
+ */
+@Composable
+private fun RenderCanvasNode(
+    session: ComposeEngineSession,
+    node: NodeState,
+    modifier: Modifier,
+    pointerEventsBlocked: Boolean = false,
+) {
+    val density = LocalDensity.current.density
+    val handle = remember(node.id) { SpatialJniBridge.newCanvasHandle() }
+    val appliedDrawingVersion = remember(node.id) { intArrayOf(-1) }
+    val appliedSlotVersion = remember(node.id) { intArrayOf(-1) }
+
+    Box(modifier = modifier) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            // Read versions inside draw lambda so Choreographer slot updates redraw without recomposition!
+            val drawVer = node.canvasVersion
+            val slotVer = node.canvasSlotVersion
+            if (appliedDrawingVersion[0] != drawVer) {
+                appliedDrawingVersion[0] = drawVer
+                val cmds = node.canvasCommands
+                val objs = node.canvasObjects
+                if (cmds != null && objs != null) {
+                    handle.setDrawing(cmds, objs)
+                }
+                for ((slot, value) in node.canvasSlots) {
+                    handle.setSlot(slot, value)
+                }
+                appliedSlotVersion[0] = slotVer
+            } else if (appliedSlotVersion[0] != slotVer) {
+                appliedSlotVersion[0] = slotVer
+                for ((slot, value) in node.canvasSlots) {
+                    handle.setSlot(slot, value)
+                }
+            }
+            if (!handle.isEmpty()) {
+                val wPx = size.width.roundToInt()
+                val hPx = size.height.roundToInt()
+                if (wPx > 0 && hPx > 0) {
+                    drawIntoCanvas { canvas ->
+                        handle.paint(canvas.nativeCanvas, wPx, hPx, density)
+                    }
+                }
+            }
+        }
+        if (node.children.isNotEmpty()) {
+            RenderBoxChildren(session, node, Modifier.fillMaxSize(), pointerEventsBlocked = pointerEventsBlocked)
         }
     }
 }
@@ -344,6 +537,7 @@ private fun RenderTextNode(
     session: ComposeEngineSession,
     node: NodeState,
     modifier: Modifier,
+    pointerEventsBlocked: Boolean = false,
 ) {
     val textData = node.text
     val density = LocalDensity.current.density
@@ -370,7 +564,7 @@ private fun RenderTextNode(
             }
         }
         if (node.children.isNotEmpty()) {
-            RenderBoxChildren(session, node, Modifier.fillMaxSize())
+            RenderBoxChildren(session, node, Modifier.fillMaxSize(), pointerEventsBlocked = pointerEventsBlocked)
         }
     }
 }
@@ -380,6 +574,7 @@ private fun RenderImageNode(
     session: ComposeEngineSession,
     node: NodeState,
     modifier: Modifier,
+    pointerEventsBlocked: Boolean = false,
 ) {
     val img = node.image
     val uri = img?.uri
@@ -396,33 +591,37 @@ private fun RenderImageNode(
         }
         val loaded = session.imageLoader.load(uri, maxDimPx, density)
         bitmap = loaded
+        val wantsLoad = (node.eventsLow and (1L shl SpatialJniBridge.EVENT_LOAD)) != 0L
+        val wantsError = (node.eventsLow and (1L shl SpatialJniBridge.EVENT_ERROR)) != 0L
+        val wantsLoadEnd = (node.eventsLow and (1L shl SpatialJniBridge.EVENT_LOAD_END)) != 0L
         if (loaded != null) {
-            if ((node.eventsLow and (1L shl SpatialJniBridge.EVENT_LOAD)) != 0L) {
-                SpatialJniBridge.dispatchEventMap(
-                    session.nshView,
-                    node.id,
-                    SpatialJniBridge.EVENT_LOAD,
-                    arrayOf("width", "height"),
-                    arrayOf<Any?>(loaded.width.toDouble(), loaded.height.toDouble()),
-                )
-            }
-        } else if ((node.eventsLow and (1L shl SpatialJniBridge.EVENT_ERROR)) != 0L) {
-            SpatialJniBridge.dispatchEventMap(
+            SpatialJniBridge.dispatchImageLoad(
                 session.nshView,
                 node.id,
-                SpatialJniBridge.EVENT_ERROR,
-                arrayOf("error"),
-                arrayOf<Any?>("Failed to decode image"),
+                loaded.width.toFloat(),
+                loaded.height.toFloat(),
+                wantsLoad,
+                wantsLoadEnd,
+            )
+        } else {
+            SpatialJniBridge.dispatchImageError(
+                session.nshView,
+                node.id,
+                "Failed to decode image",
+                wantsError,
+                wantsLoadEnd,
             )
         }
     }
 
     val scale = when (img?.resizeMode ?: 0) {
-        1 -> ContentScale.Fit      // Contain
+        1 -> ContentScale.Fit        // Contain
         2 -> ContentScale.FillBounds // Stretch
-        4 -> ContentScale.Inside   // Center
-        else -> ContentScale.Crop  // Cover (default)
+        4 -> ContentScale.Inside     // Center
+        else -> ContentScale.Crop    // Cover (default)
     }
+
+    val tintFilter = node.style?.tintArgb?.takeIf { (it ushr 24) != 0 }?.let { ColorFilter.tint(Color(it)) }
 
     Box(modifier = modifier) {
         val bmp = bitmap
@@ -431,11 +630,12 @@ private fun RenderImageNode(
                 bitmap = bmp,
                 contentDescription = node.viewProps?.accessibilityLabel,
                 contentScale = scale,
+                colorFilter = tintFilter,
                 modifier = Modifier.fillMaxSize(),
             )
         }
         if (node.children.isNotEmpty()) {
-            RenderBoxChildren(session, node, Modifier.fillMaxSize())
+            RenderBoxChildren(session, node, Modifier.fillMaxSize(), pointerEventsBlocked = pointerEventsBlocked)
         }
     }
 }
@@ -448,6 +648,7 @@ private fun RenderScrollNode(
     session: ComposeEngineSession,
     node: NodeState,
     modifier: Modifier,
+    pointerEventsBlocked: Boolean = false,
 ) {
     val scrollState = rememberScrollState()
     val density = LocalDensity.current.density
@@ -457,40 +658,68 @@ private fun RenderScrollNode(
     val contentW = max(node.scrollContentWidthDp, node.frame.widthDp).coerceAtLeast(0f)
     val contentH = max(node.scrollContentHeightDp, node.frame.heightDp).coerceAtLeast(0f)
 
-    // Programmatic scroll (`scrollTo` / `scrollBy`)
+    val latestFrameH by rememberUpdatedState(node.frame.heightDp)
+    val latestEventsLow by rememberUpdatedState(node.eventsLow)
+
+    // Programmatic scroll (`scrollTo` / `scrollBy`) — waits briefly if layout hasn't grown maxValue yet.
     val trigger = node.scrollTargetTrigger
-    LaunchedEffect(node.id, trigger) {
-        if (trigger == 0) return@LaunchedEffect
+    var appliedTrigger by remember(node.id) { mutableIntStateOf(0) }
+    LaunchedEffect(node.id, trigger, horizontal, density) {
+        if (trigger == 0 || trigger == appliedTrigger) return@LaunchedEffect
+        appliedTrigger = trigger
         val targetPx = ((if (horizontal) node.scrollTargetXDp else node.scrollTargetYDp) * density)
             .roundToInt()
             .coerceAtLeast(0)
-        if (node.scrollTargetAnimated) scrollState.animateScrollTo(targetPx)
-        else scrollState.scrollTo(targetPx)
+        if (targetPx > scrollState.maxValue) {
+            withTimeoutOrNull(250L) {
+                snapshotFlow { scrollState.maxValue }.first { it >= targetPx }
+            }
+        }
+        val clamped = targetPx.coerceAtMost(scrollState.maxValue)
+        if (node.scrollTargetAnimated) scrollState.animateScrollTo(clamped)
+        else scrollState.scrollTo(clamped)
+        // Ensure JS receives the final offset and scroll-end signal cleanly after programmatic scroll.
+        val finalDp = scrollState.value / density
+        SpatialJniBridge.dispatchScroll(
+            session.nshView,
+            node.id,
+            if (horizontal) finalDp else 0f,
+            if (horizontal) 0f else finalDp,
+        )
+        SpatialJniBridge.dispatchScrollEnded(session.nshView, node.id)
     }
 
     // Report live scroll offset back to `nsh-core` so virtualized `<List>` updates visible cells!
-    LaunchedEffect(node.id, horizontal, density, contentW, contentH, node.frame.widthDp, node.frame.heightDp) {
+    LaunchedEffect(node.id, horizontal, density) {
+        var lastDispatchedPx = -1
+        var wasInProgress = false
         snapshotFlow { scrollState.value to scrollState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { (pxVal, inProgress) ->
-                val offsetDp = pxVal / density
-                val xDp = if (horizontal) offsetDp else 0f
-                val yDp = if (horizontal) 0f else offsetDp
-                SpatialJniBridge.dispatchScroll(
-                    session.nshView,
-                    node.id,
-                    xDp,
-                    yDp,
-                )
-                val maxPx = scrollState.maxValue
-                if (maxPx > 0 && pxVal >= maxPx - (node.frame.heightDp * density * 0.5f).roundToInt()) {
-                    if ((node.eventsLow and (1L shl SpatialJniBridge.EVENT_LOAD_MORE)) != 0L) {
-                        SpatialJniBridge.dispatchEvent(session.nshView, node.id, SpatialJniBridge.EVENT_LOAD_MORE, 0f, 0f, 0)
+                if (pxVal != lastDispatchedPx && (lastDispatchedPx >= 0 || pxVal > 0 || inProgress)) {
+                    lastDispatchedPx = pxVal
+                    val offsetDp = pxVal / density
+                    val xDp = if (horizontal) offsetDp else 0f
+                    val yDp = if (horizontal) 0f else offsetDp
+                    SpatialJniBridge.dispatchScroll(session.nshView, node.id, xDp, yDp)
+                    val maxPx = scrollState.maxValue
+                    if (maxPx > 0 && pxVal >= maxPx - (latestFrameH * density * 0.5f).roundToInt()) {
+                        if ((latestEventsLow and (1L shl SpatialJniBridge.EVENT_LOAD_MORE)) != 0L) {
+                            SpatialJniBridge.dispatchEvent(session.nshView, node.id, SpatialJniBridge.EVENT_LOAD_MORE, 0f, 0f, 0)
+                        }
                     }
                 }
-                if (!inProgress) {
+                if (inProgress && !wasInProgress) {
+                    if ((latestEventsLow and (1L shl SpatialJniBridge.EVENT_SCROLL_DRAG_START)) != 0L) {
+                        SpatialJniBridge.dispatchEvent(session.nshView, node.id, SpatialJniBridge.EVENT_SCROLL_DRAG_START, 0f, 0f, 0)
+                    }
+                } else if (!inProgress && wasInProgress) {
+                    if ((latestEventsLow and (1L shl SpatialJniBridge.EVENT_SCROLL_DRAG_END)) != 0L) {
+                        SpatialJniBridge.dispatchEvent(session.nshView, node.id, SpatialJniBridge.EVENT_SCROLL_DRAG_END, 0f, 0f, 0)
+                    }
                     SpatialJniBridge.dispatchScrollEnded(session.nshView, node.id)
                 }
+                wasInProgress = inProgress
             }
     }
 
@@ -505,6 +734,7 @@ private fun RenderScrollNode(
             session = session,
             node = node,
             modifier = Modifier.requiredSize(contentW.dp, contentH.dp),
+            pointerEventsBlocked = pointerEventsBlocked,
         )
     }
 }
@@ -593,6 +823,7 @@ private fun RenderStackNode(
     isFrostedGlassWindow: Boolean = false,
     windowWidthDp: Float = 0f,
     windowHeightDp: Float = 0f,
+    pointerEventsBlocked: Boolean = false,
 ) {
     val screens = node.children.toList()
     Box(modifier = modifier) {
@@ -608,6 +839,7 @@ private fun RenderStackNode(
                         isFrostedGlassWindow = isFrostedGlassWindow,
                         windowWidthDp = windowWidthDp,
                         windowHeightDp = windowHeightDp,
+                        pointerEventsBlocked = pointerEventsBlocked,
                     )
                 }
             }
