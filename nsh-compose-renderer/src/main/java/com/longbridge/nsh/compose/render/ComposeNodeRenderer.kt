@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
@@ -243,9 +244,9 @@ fun ComposeNodeSubtree(
         mod = mod.clip(shape)
     }
 
-    // Background fill: on a frosted-glass spatial window, full-bleed opaque dark app backdrops
-    // use high-contrast smoked glass (86% opacity) so text & cards stay vivid while preserving
-    // subtle PICO OS 6 glass edge luminance.
+    // Background fill: on a frosted-glass spatial window, only the base root wrapper chain uses
+    // high-contrast smoked glass (93% opacity) so underlying tabs NEVER ghost through stacked
+    // full-screen route overlays (such as History, Settings, About, or Source Dashboard).
     val isFullWindowWrapper = isFrostedGlassWindow && (
         isWindowRoot || (
             windowWidthDp > 0f && windowHeightDp > 0f &&
@@ -260,11 +261,23 @@ fun ComposeNodeSubtree(
         val b = rawBg and 0xFF
         val isDarkOpaque = (rawBg ushr 24) >= 0xE8 && r <= 0x2C && g <= 0x30 && b <= 0x3C
         val bgColor = if (isFullWindowWrapper && isDarkOpaque) {
-            Color(rawBg).copy(alpha = 0.86f)
+            Color(rawBg).copy(alpha = 0.93f)
         } else {
             Color(rawBg)
         }
         mod = mod.background(bgColor, shape)
+    }
+
+    // Subtle 1dp spatial glass hairline rim on frosted-glass window roots (matches PICO OS 6 32dp window radius)
+    if (isWindowRoot && isFrostedGlassWindow) {
+        val rimShape = RoundedCornerShape(32.dp)
+        mod = mod.border(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                listOf(Color(0x28FFFFFF), Color(0x0DFFFFFF), Color(0x06FFFFFF))
+            ),
+            shape = rimShape,
+        )
     }
 
     // CSS Gradients (linear, radial, conic)
@@ -438,12 +451,15 @@ private fun RenderBoxChildren(
     Layout(
         modifier = modifier,
         content = {
-            for (child in visibleChildren) {
+            visibleChildren.forEachIndexed { idx, child ->
                 key(child.id) {
+                    // Only the primary base child (idx == 0) inherits smoked glass translucency;
+                    // stacked overlay siblings (idx > 0, e.g., RouteTransition pages) render 100%
+                    // opaque so lower screens never bleed through.
                     ComposeNodeSubtree(
                         session = session,
                         node = child,
-                        isFrostedGlassWindow = propagateGlassBackdrop,
+                        isFrostedGlassWindow = propagateGlassBackdrop && idx == 0,
                         windowWidthDp = windowWidthDp,
                         windowHeightDp = windowHeightDp,
                         pointerEventsBlocked = pointerEventsBlocked,

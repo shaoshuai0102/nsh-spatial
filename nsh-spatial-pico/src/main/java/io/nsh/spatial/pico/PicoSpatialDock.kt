@@ -1,0 +1,244 @@
+package io.nsh.spatial.pico
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.foundation.geometry.DpOffset3D
+import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.pico.spatial.ui.foundation.material.backgroundMaterial
+import com.pico.spatial.ui.foundation.window.Augment
+import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
+import com.pico.spatial.ui.platform.Material
+import com.pico.spatial.ui.platform.MaterialHighlight
+
+private val DockGold = Color(0xFFE5A00D)
+private val DockInk = Color(0xFF090A0D)
+private val DockGlassBg = Color(0xEC0B0D13)
+private val DockBorderTop = Color(0x38FFFFFF)
+private val DockBorderBottom = Color(0x14FFFFFF)
+private val DockIdleItemBg = Color(0x00FFFFFF)
+private val DockIdleText = Color(0xFFDCE1EA)
+
+/**
+ * Primary spatial navigation dock positioned outside the **top center edge** of the main
+ * `WindowContainer` (`z = +16dp`, gap `18dp`), strictly conforming to PICO OS 6 Design Guidelines:
+ * - Primary app navigation (`TabBar` placement) sits above the main window, leaving the bottom edge
+ *   unobstructed for PICO OS system drag handles and secondary windows.
+ * - Uses native `Augment` + dark smoked glass (`Material.Thick` + deep obsidian tint + subtle 1dp
+ *   luminous border) instead of the bright light-gray system Toolbar shell.
+ * - Draws crisp unified-stroke vector icons for each primary section alongside medium-weight CJK
+ *   labels (`14sp`, per PICO OS 6 CJK typesetting rules) and live activity badges.
+ */
+@Composable
+internal fun PicoSpatialTopNavigationDock(
+    items: List<SpatialToolbarItem>,
+    onSelect: (String) -> Unit,
+) {
+    if (items.isEmpty()) return
+    Augment(
+        anchor = NormalizedPoint3D(0.5f, 0f, 0f),
+        alignment = AugmentContentAlignment.BottomCenter,
+        offset = DpOffset3D(0.dp, (-18).dp, 16.dp),
+        cornerRadius = 28.dp,
+        enableMaterialBackground = false,
+    ) {
+        val capsule = RoundedCornerShape(999.dp)
+        Row(
+            modifier = Modifier
+                .clip(capsule)
+                .backgroundMaterial(
+                    enable = true,
+                    style = Material.Thick,
+                    highlight = MaterialHighlight.Hidden,
+                )
+                .background(DockGlassBg, capsule)
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(listOf(DockBorderTop, DockBorderBottom)),
+                    shape = capsule,
+                )
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (item in items) {
+                SpatialDockNavButton(item = item, onClick = { onSelect(item.id) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpatialDockNavButton(
+    item: SpatialToolbarItem,
+    onClick: () -> Unit,
+) {
+    val pill = RoundedCornerShape(999.dp)
+    val bg = if (item.selected) DockGold else DockIdleItemBg
+    val fg = if (item.selected) DockInk else DockIdleText
+
+    Row(
+        modifier = Modifier
+            .height(44.dp)
+            .clip(pill)
+            .background(bg, pill)
+            .spatialHoverEffect()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SpatialDockIcon(
+            iconKey = item.icon ?: item.id,
+            selected = item.selected,
+            tint = fg,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = item.label,
+            color = fg,
+            fontSize = 14.sp,
+            fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Medium,
+        )
+        if (!item.badge.isNullOrBlank()) {
+            val badgeBg = if (item.selected) Color(0x2E090A0D) else Color(0x30E5A00D)
+            val badgeFg = if (item.selected) DockInk else Color(0xFFF6C65B)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(badgeBg)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = item.badge,
+                    color = badgeFg,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        } else if (item.dotBadge) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (item.selected) DockInk else DockGold),
+            )
+        }
+    }
+}
+
+/**
+ * Crisp geometric vector icons drawn at native resolution (consistent 1.8dp stroke, rounded caps).
+ */
+@Composable
+private fun SpatialDockIcon(
+    iconKey: String,
+    selected: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.105f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val style = if (selected) Fill else stroke
+
+        when (iconKey.lowercase()) {
+            "library", "grid" -> {
+                // 2x2 rounded cinema library grid
+                val gap = w * 0.14f
+                val cell = (w - gap * 3f) / 2f
+                val cr = CornerRadius(cell * 0.28f, cell * 0.28f)
+                val x0 = gap * 0.9f
+                val x1 = x0 + cell + gap * 1.1f
+                val y0 = gap * 0.9f
+                val y1 = y0 + cell + gap * 1.1f
+                drawRoundRect(tint, Offset(x0, y0), Size(cell, cell), cr, style = style)
+                drawRoundRect(tint, Offset(x1, y0), Size(cell, cell), cr, style = style)
+                drawRoundRect(tint, Offset(x0, y1), Size(cell, cell), cr, style = style)
+                drawRoundRect(tint, Offset(x1, y1), Size(cell, cell), cr, style = style)
+            }
+            "random", "recommend", "spark" -> {
+                // Four-point cinema sparkle star
+                val path = Path().apply {
+                    moveTo(w * 0.50f, h * 0.08f)
+                    quadraticTo(w * 0.54f, h * 0.46f, w * 0.92f, h * 0.50f)
+                    quadraticTo(w * 0.54f, h * 0.54f, w * 0.50f, h * 0.92f)
+                    quadraticTo(w * 0.46f, h * 0.54f, w * 0.08f, h * 0.50f)
+                    quadraticTo(w * 0.46f, h * 0.46f, w * 0.50f, h * 0.08f)
+                    close()
+                }
+                drawPath(path, tint, style = style)
+            }
+            "explore", "compass" -> {
+                // Discovery compass ring + pointer diamond
+                val r = w * 0.40f
+                drawCircle(tint, radius = r, center = Offset(w * 0.5f, h * 0.5f), style = stroke)
+                val needle = Path().apply {
+                    moveTo(w * 0.65f, h * 0.35f)
+                    lineTo(w * 0.55f, h * 0.55f)
+                    lineTo(w * 0.35f, h * 0.65f)
+                    lineTo(w * 0.45f, h * 0.45f)
+                    close()
+                }
+                drawPath(needle, tint, style = Fill)
+            }
+            "downloads", "download" -> {
+                // Downward arrow into tray
+                drawLine(tint, Offset(w * 0.50f, h * 0.16f), Offset(w * 0.50f, h * 0.64f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                val arrow = Path().apply {
+                    moveTo(w * 0.30f, h * 0.48f)
+                    lineTo(w * 0.50f, h * 0.68f)
+                    lineTo(w * 0.70f, h * 0.48f)
+                }
+                drawPath(arrow, tint, style = stroke)
+                val tray = Path().apply {
+                    moveTo(w * 0.18f, h * 0.72f)
+                    lineTo(w * 0.18f, h * 0.84f)
+                    lineTo(w * 0.82f, h * 0.84f)
+                    lineTo(w * 0.82f, h * 0.72f)
+                }
+                drawPath(tray, tint, style = stroke)
+            }
+            else -> {
+                // User profile silhouette ("mine" / default)
+                drawCircle(tint, radius = w * 0.19f, center = Offset(w * 0.50f, h * 0.32f), style = style)
+                val shoulders = Path().apply {
+                    moveTo(w * 0.20f, h * 0.84f)
+                    quadraticTo(w * 0.24f, h * 0.58f, w * 0.50f, h * 0.58f)
+                    quadraticTo(w * 0.76f, h * 0.58f, w * 0.80f, h * 0.84f)
+                }
+                drawPath(shoulders, tint, style = if (selected) Fill else stroke)
+            }
+        }
+    }
+}

@@ -1,5 +1,7 @@
 package io.nsh.spatial.pico
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.view.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -10,15 +12,41 @@ import androidx.compose.runtime.setValue
 /**
  * Projection mode inside PICO OS 6 Full Space (`Stage`).
  */
-enum class SpatialProjectionMode {
-    /** Curved 2D IMAX theater screen with optional passthrough progressive dimming. */
-    CINEMA_2D,
+enum class SpatialProjectionMode(
+    val shortLabel: String,
+    val displayName: String,
+    val isStereoSource: Boolean,
+    val isPanoramicDome: Boolean,
+) {
+    /** Curved or flat 2D IMAX cinema screen inside a dimmable dark virtual theater. */
+    CINEMA_2D("2D 巨幕", "IMAX 巨幕影院", isStereoSource = false, isPanoramicDome = false),
+    /** Planar/curved Side-by-Side 3D cinema movie. */
+    CINEMA_3D_SBS("平面 左右3D", "巨幕 3D (SBS)", isStereoSource = true, isPanoramicDome = false),
+    /** Planar/curved Top-Bottom (Over-Under) 3D cinema movie. */
+    CINEMA_3D_OU("平面 上下3D", "巨幕 3D (OU)", isStereoSource = true, isPanoramicDome = false),
     /** 180° Side-by-Side stereoscopic VR dome (e.g., 4K/8K 2:1 equirectangular VR). */
-    VR_180_SBS,
+    VR_180_SBS("180° 左右3D", "180° 3D VR (SBS)", isStereoSource = true, isPanoramicDome = true),
+    /** 180° Top-Bottom stereoscopic VR dome. */
+    VR_180_OU("180° 上下3D", "180° 3D VR (OU)", isStereoSource = true, isPanoramicDome = true),
     /** 360° Side-by-Side stereoscopic sphere. */
-    VR_360_SBS,
-    /** 360° Monoscopic sphere. */
-    VR_360_MONO,
+    VR_360_SBS("360° 左右3D", "360° 3D VR (SBS)", isStereoSource = true, isPanoramicDome = true),
+    /** 360° Top-Bottom stereoscopic sphere. */
+    VR_360_OU("360° 上下3D", "360° 3D VR (OU)", isStereoSource = true, isPanoramicDome = true),
+    /** 360° Monoscopic panoramic sphere. */
+    VR_360_MONO("360° 全景", "360° 全景视频", isStereoSource = false, isPanoramicDome = true);
+
+    companion object {
+        fun fromWire(raw: String?): SpatialProjectionMode = when (raw?.trim()?.lowercase()) {
+            "cinema_3d_sbs", "3d_sbs", "planar_sbs" -> CINEMA_3D_SBS
+            "cinema_3d_ou", "3d_ou", "planar_ou" -> CINEMA_3D_OU
+            "vr180", "vr_180_sbs", "180_sbs" -> VR_180_SBS
+            "vr_180_ou", "180_ou" -> VR_180_OU
+            "vr360", "vr_360_sbs", "360_sbs" -> VR_360_SBS
+            "vr_360_ou", "360_ou" -> VR_360_OU
+            "360_mono", "vr360_mono", "vr_360_mono" -> VR_360_MONO
+            else -> CINEMA_2D
+        }
+    }
 }
 
 data class StageHudAction(
@@ -29,12 +57,15 @@ data class StageHudAction(
 
 /**
  * Observable controller bridging an external media engine (such as NASSAV's `Media3 ExoPlayer` +
- * 1GiB `MediaCacheStore`) or a direct URI player to PICO Spatial SDK's Full Space `Stage`
- * (`VideoComponent` + `SurfaceRenderTexture`).
+ * 1GiB `MediaCacheStore`) to PICO Spatial SDK's Full Space `Stage` (`VideoComponent` +
+ * `SurfaceRenderTexture`).
  *
- * Keeps media decoding, caching, authentication tickets, and playback progress 100% owned by the
- * application while `nsh-spatial-pico` handles 3D mesh projection, stereoscopic SBS splitting,
- * recenter alignment, and ergonomic floating HUD presentation.
+ * Exposes native optical ergonomics surpassing browser fullscreen:
+ * - Native IPD / stereo convergence disparity (`VideoComponent.setStereoDisparity(-40..+40)`)
+ * - Instant 3D ↔ monoscopic 2D comfort toggle (`DisplayMode.STEREO` / `DisplayMode.MONO`)
+ * - Real-time screen distance, IMAX scale, curvature, vertical elevation, and reclining/lying pitch
+ * - Virtual theater ambient dimming dome + subtle horizon floor reference
+ * - Automatic persistence of optical ergonomics across sessions via [SharedPreferences]
  */
 class PicoStageVideoController {
 
@@ -43,6 +74,29 @@ class PicoStageVideoController {
         fun onStageSurfaceAvailable(surface: Surface, mode: SpatialProjectionMode)
         /** Detaches the [Surface] when exiting Full Space so inline/2D window playback can resume seamlessly. */
         fun onStageSurfaceDestroyed(surface: Surface?)
+    }
+
+    companion object {
+        private const val PREFS_NAME = "nsh_pico_stage_optics"
+        private const val KEY_DISPARITY = "stereo_disparity"
+        private const val KEY_FORCE_MONO = "force_mono_2d"
+        private const val KEY_DISTANCE = "screen_distance_m"
+        private const val KEY_SCALE = "screen_scale"
+        private const val KEY_CURVATURE = "screen_curvature_deg"
+        private const val KEY_Y_OFFSET = "vertical_offset_m"
+        private const val KEY_PITCH = "pitch_degrees"
+        private const val KEY_DIMMING = "theater_dimming"
+        private const val KEY_SHOW_FLOOR = "show_theater_floor"
+        private const val KEY_VR_RADIUS = "vr_dome_radius_m"
+
+        const val DEFAULT_DISPARITY = 0f
+        const val DEFAULT_DISTANCE_M = 3.2f
+        const val DEFAULT_SCALE = 1.15f
+        const val DEFAULT_CURVATURE_DEG = 28f
+        const val DEFAULT_Y_OFFSET_M = 0.05f
+        const val DEFAULT_PITCH_DEG = 0f
+        const val DEFAULT_DIMMING = 0.94f
+        const val DEFAULT_VR_RADIUS_M = 6.5f
     }
 
     var isStageActive by mutableStateOf(false)
@@ -70,15 +124,58 @@ class PicoStageVideoController {
     var immersionPercent by mutableIntStateOf(100)
         internal set
 
-    /** Video aspect ratio for `CINEMA_2D` screen sizing (default 16:9). */
+    /** Video aspect ratio for cinema screen sizing (default 16:9). */
     var aspectRatio by mutableFloatStateOf(16f / 9f)
         internal set
+
+    // ---- Native Spatial Optical & Theater Ergonomics ----
+
+    /** Native PICO SDK stereo disparity (`-40.0f..+40.0f`) for IPD / 3D convergence comfort. */
+    var stereoDisparity by mutableFloatStateOf(DEFAULT_DISPARITY)
+        private set
+
+    /** Forces monoscopic 2D viewing (`DisplayMode.MONO`) on 3D content when user wants eye rest. */
+    var forceMono2D by mutableStateOf(false)
+        private set
+
+    /** Cinema screen viewing distance in meters (`1.6m..6.5m`). */
+    var screenDistanceMeters by mutableFloatStateOf(DEFAULT_DISTANCE_M)
+        private set
+
+    /** Cinema screen size multiplier (`0.55x..1.75x`, base width `5.0m`). */
+    var screenScale by mutableFloatStateOf(DEFAULT_SCALE)
+        private set
+
+    /** Cinema screen wrap curvature in degrees (`0°` flat .. `68°` deep IMAX curve). */
+    var screenCurvatureDeg by mutableFloatStateOf(DEFAULT_CURVATURE_DEG)
+        private set
+
+    /** Vertical elevation offset in meters (`-0.6m..+0.8m`) relative to eye level (`1.5m`). */
+    var verticalOffsetMeters by mutableFloatStateOf(DEFAULT_Y_OFFSET_M)
+        private set
+
+    /** Viewing pitch in degrees (`-20°` look down .. `+65°` reclining/lying on bed looking up). */
+    var pitchDegrees by mutableFloatStateOf(DEFAULT_PITCH_DEG)
+        private set
+
+    /** Virtual dark theater dome opacity (`0.0f` passthrough .. `1.0f` pitch-black cinema). */
+    var theaterDimming by mutableFloatStateOf(DEFAULT_DIMMING)
+        private set
+
+    /** Shows subtle dark theater floor horizon in cinema modes for IMAX scale reference. */
+    var showTheaterFloor by mutableStateOf(true)
+        private set
+
+    /** Perceived VR dome radius in meters (`3.5m..12.0m`) for 180°/360° VR scale comfort. */
+    var vrDomeRadiusMeters by mutableFloatStateOf(DEFAULT_VR_RADIUS_M)
+        private set
 
     /** Incremented whenever the user triggers headset recenter or UI recenter button. */
     var recenterGeneration by mutableIntStateOf(0)
         internal set
 
     var hudVisible by mutableStateOf(true)
+    var opticsDrawerOpen by mutableStateOf(false)
     var customActions by mutableStateOf<List<StageHudAction>>(emptyList())
         internal set
 
@@ -87,21 +184,128 @@ class PicoStageVideoController {
     var onHudEvent: ((action: String, value: Any?) -> Unit)? = null
 
     private var activeSurface: Surface? = null
+    private var prefs: SharedPreferences? = null
+
+    internal fun attachPreferences(context: Context) {
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = sp
+        stereoDisparity = sp.getFloat(KEY_DISPARITY, DEFAULT_DISPARITY).coerceIn(-40f, 40f)
+        forceMono2D = sp.getBoolean(KEY_FORCE_MONO, false)
+        screenDistanceMeters = sp.getFloat(KEY_DISTANCE, DEFAULT_DISTANCE_M).coerceIn(1.6f, 6.5f)
+        screenScale = sp.getFloat(KEY_SCALE, DEFAULT_SCALE).coerceIn(0.55f, 1.75f)
+        screenCurvatureDeg = sp.getFloat(KEY_CURVATURE, DEFAULT_CURVATURE_DEG).coerceIn(0f, 68f)
+        verticalOffsetMeters = sp.getFloat(KEY_Y_OFFSET, DEFAULT_Y_OFFSET_M).coerceIn(-0.6f, 0.8f)
+        pitchDegrees = sp.getFloat(KEY_PITCH, DEFAULT_PITCH_DEG).coerceIn(-20f, 65f)
+        theaterDimming = sp.getFloat(KEY_DIMMING, DEFAULT_DIMMING).coerceIn(0f, 1f)
+        showTheaterFloor = sp.getBoolean(KEY_SHOW_FLOOR, true)
+        vrDomeRadiusMeters = sp.getFloat(KEY_VR_RADIUS, DEFAULT_VR_RADIUS_M).coerceIn(3.5f, 12.0f)
+    }
+
+    private fun savePrefs() {
+        val sp = prefs ?: return
+        sp.edit()
+            .putFloat(KEY_DISPARITY, stereoDisparity)
+            .putBoolean(KEY_FORCE_MONO, forceMono2D)
+            .putFloat(KEY_DISTANCE, screenDistanceMeters)
+            .putFloat(KEY_SCALE, screenScale)
+            .putFloat(KEY_CURVATURE, screenCurvatureDeg)
+            .putFloat(KEY_Y_OFFSET, verticalOffsetMeters)
+            .putFloat(KEY_PITCH, pitchDegrees)
+            .putFloat(KEY_DIMMING, theaterDimming)
+            .putBoolean(KEY_SHOW_FLOOR, showTheaterFloor)
+            .putFloat(KEY_VR_RADIUS, vrDomeRadiusMeters)
+            .apply()
+    }
+
+    fun updateStereoDisparity(value: Float) {
+        stereoDisparity = value.coerceIn(-40f, 40f)
+        savePrefs()
+    }
+
+    fun updateForceMono2D(mono: Boolean) {
+        forceMono2D = mono
+        savePrefs()
+    }
+
+    fun updateScreenDistance(meters: Float) {
+        screenDistanceMeters = meters.coerceIn(1.6f, 6.5f)
+        savePrefs()
+    }
+
+    fun updateScreenScale(scale: Float) {
+        screenScale = scale.coerceIn(0.55f, 1.75f)
+        savePrefs()
+    }
+
+    fun updateScreenCurvature(degrees: Float) {
+        screenCurvatureDeg = degrees.coerceIn(0f, 68f)
+        savePrefs()
+    }
+
+    fun updateVerticalOffset(meters: Float) {
+        verticalOffsetMeters = meters.coerceIn(-0.6f, 0.8f)
+        savePrefs()
+    }
+
+    fun updatePitchDegrees(degrees: Float) {
+        pitchDegrees = degrees.coerceIn(-20f, 65f)
+        savePrefs()
+    }
+
+    fun updateTheaterDimming(dimming: Float) {
+        theaterDimming = dimming.coerceIn(0f, 1f)
+        savePrefs()
+    }
+
+    fun updateShowTheaterFloor(show: Boolean) {
+        showTheaterFloor = show
+        savePrefs()
+    }
+
+    fun updateVrDomeRadius(meters: Float) {
+        vrDomeRadiusMeters = meters.coerceIn(3.5f, 12.0f)
+        savePrefs()
+    }
+
+    fun applyCinemaPreset(distanceM: Float, scale: Float, curvatureDeg: Float) {
+        screenDistanceMeters = distanceM.coerceIn(1.6f, 6.5f)
+        screenScale = scale.coerceIn(0.55f, 1.75f)
+        screenCurvatureDeg = curvatureDeg.coerceIn(0f, 68f)
+        savePrefs()
+    }
+
+    fun applyPosturePreset(pitchDeg: Float, yOffsetM: Float) {
+        pitchDegrees = pitchDeg.coerceIn(-20f, 65f)
+        verticalOffsetMeters = yOffsetM.coerceIn(-0.6f, 0.8f)
+        savePrefs()
+    }
+
+    fun resetOptics() {
+        stereoDisparity = DEFAULT_DISPARITY
+        forceMono2D = false
+        screenDistanceMeters = DEFAULT_DISTANCE_M
+        screenScale = DEFAULT_SCALE
+        screenCurvatureDeg = DEFAULT_CURVATURE_DEG
+        verticalOffsetMeters = DEFAULT_Y_OFFSET_M
+        pitchDegrees = DEFAULT_PITCH_DEG
+        theaterDimming = DEFAULT_DIMMING
+        showTheaterFloor = true
+        vrDomeRadiusMeters = DEFAULT_VR_RADIUS_M
+        savePrefs()
+    }
 
     internal fun notifyStageActive(active: Boolean) {
         if (isStageActive == active) return
         isStageActive = active
+        if (!active) {
+            opticsDrawerOpen = false
+        }
         onStageLifecycleChanged?.invoke(active)
     }
 
     fun updateFromProps(props: Map<*, *>) {
         (props["mode"] as? String)?.let { raw ->
-            projectionMode = when (raw.lowercase()) {
-                "vr180", "vr_180_sbs", "180_sbs" -> SpatialProjectionMode.VR_180_SBS
-                "vr360", "vr_360_sbs", "360_sbs" -> SpatialProjectionMode.VR_360_SBS
-                "360_mono", "vr360_mono" -> SpatialProjectionMode.VR_360_MONO
-                else -> SpatialProjectionMode.CINEMA_2D
-            }
+            projectionMode = SpatialProjectionMode.fromWire(raw)
         }
         (props["title"] as? String)?.let { title = it }
         (props["subtitle"] as? String)?.let { subtitleCue = it }

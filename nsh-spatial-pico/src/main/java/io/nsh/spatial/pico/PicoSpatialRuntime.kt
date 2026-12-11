@@ -3,32 +3,16 @@ package io.nsh.spatial.pico
 import android.content.Context
 import android.os.Bundle
 import android.util.Log
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.longbridge.nsh.SpatialJniBridge
 import com.longbridge.nsh.compose.protocol.DecodedCommand
 import com.longbridge.nsh.compose.protocol.NshProtocolVersion
@@ -39,39 +23,21 @@ import com.longbridge.nsh.compose.tree.NodeTree
 import com.longbridge.nsh.compose.window.AppWindowHost
 import com.longbridge.nsh.compose.window.WindowDescriptor
 import com.longbridge.nsh.compose.window.WindowRole
-import com.pico.spatial.core.ecs.Entity
-import com.pico.spatial.core.ecs.TransformComponent
-import com.pico.spatial.core.ecs.VideoComponent
-import com.pico.spatial.core.ecs.resource.BlendingMode
-import com.pico.spatial.core.ecs.resource.MaterialCullingMode
-import com.pico.spatial.core.ecs.resource.MeshResource
-import com.pico.spatial.core.ecs.resource.SurfaceRenderTexture
-import com.pico.spatial.core.ecs.resource.VideoMaterial
-import com.pico.spatial.core.ecs.video.DisplayMode
-import com.pico.spatial.core.ecs.video.VideoDimensionMode
-import com.pico.spatial.core.math.Color4
-import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.ui.design.Button
-import com.pico.spatial.ui.design.ButtonDefaults
+import com.pico.spatial.ui.design.ColorScheme
 import com.pico.spatial.ui.design.PicoTheme
-import com.pico.spatial.ui.design.Slider
 import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.design.defaultColorScheme
 import com.pico.spatial.ui.design.windows.AlertDialog
-import com.pico.spatial.ui.design.windows.Toolbar
-import com.pico.spatial.ui.foundation.content.SpatialView
-import com.pico.spatial.ui.foundation.content.attachmentPanelComponent
-import com.pico.spatial.ui.foundation.content.panelSize
+import com.pico.spatial.ui.foundation.dsl.Brightness
 import com.pico.spatial.ui.foundation.dsl.DefaultWindowContainer
 import com.pico.spatial.ui.foundation.dsl.Form
+import com.pico.spatial.ui.foundation.dsl.Immersion as createStageImmersion
+import com.pico.spatial.ui.foundation.dsl.Placement
 import com.pico.spatial.ui.foundation.dsl.SpatialAppScope
 import com.pico.spatial.ui.foundation.dsl.Stage
 import com.pico.spatial.ui.foundation.dsl.WindowContainer
 import com.pico.spatial.ui.foundation.dsl.WindowContainerSize
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
-import com.pico.spatial.ui.foundation.material.backgroundMaterial
-import com.pico.spatial.ui.platform.LocalSpatialContainerRecenterManager
-import com.pico.spatial.ui.platform.Material
-import com.pico.spatial.ui.platform.SpatialContainerRecenterListener
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import com.pico.spatial.ui.platform.containers.OpenStageResult
 import com.pico.spatial.ui.platform.containers.SpatialNavigator
@@ -82,24 +48,41 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
+import java.util.concurrent.ConcurrentHashMap
 
 data class SpatialToolbarItem(
     val id: String,
     val label: String,
     val selected: Boolean = false,
     val badge: String? = null,
+    val icon: String? = null,
+    val dotBadge: Boolean = false,
 )
 
-private val CinemaGold = Color(0xFFC4A46A)
-private val CinemaInk = Color(0xFF0B0C10)
-private val CinemaPillSurface = Color(0xCC181B22)
-private val CinemaHudBg = Color(0xE0101218)
+private fun nassavDarkPicoColorScheme(): ColorScheme = defaultColorScheme(
+    fillPrimary = Color(0xFF1A1E28),
+    fillSecondary = Color(0xFF12151E),
+    fillTertiary = Color(0xFF0C0E14),
+    fillLight = Color(0xFF252A36),
+    labelPrimaryLight = Color(0xFF090A0D),
+    labelPrimary = Color(0xFFF6F7FA),
+    labelSecondary = Color(0xFFB7C0CE),
+    labelTertiary = Color(0xFF838C9B),
+    labelQuaternary = Color(0xFF5D6574),
+    lightenHover = Color(0x22FFFFFF),
+    lightenPressed = Color(0x34FFFFFF),
+    error = Color(0xFFE54848),
+    alert = Color(0xFFFFB84D),
+    passable = Color(0xFF39C984),
+    interaction = Color(0xFFE5A00D),
+    dividerLine = Color(0x29FFFFFF),
+)
 
 /**
  * Top-level PICO OS 6.3+ runtime connecting `:nsh-compose-renderer` ([ComposeEngineSession]) to
- * PICO Spatial SDK's multi-window `WindowContainer`s, floating `Toolbar` ornament, full-window
- * overlays, and Full Space `Stage` (2D Curved IMAX Cinema & 180°/360° SBS VR video).
+ * PICO Spatial SDK's multi-window `WindowContainer`s (with PICO Design `56dp` right-side pairing),
+ * top-edge smoked-glass spatial navigation dock, full-window overlays, and Full Space `Stage`
+ * (2D/3D Curved IMAX Theater & 180°/360° VR Dome with native IPD & optics ergonomics).
  */
 class PicoSpatialRuntime(
     context: Context,
@@ -115,7 +98,9 @@ class PicoSpatialRuntime(
     }
 
     val session: ComposeEngineSession = ComposeEngineSession(context, protocolVersion = protocolVersion, trace = trace)
-    val stageController: PicoStageVideoController = PicoStageVideoController()
+    val stageController: PicoStageVideoController = PicoStageVideoController().apply {
+        attachPreferences(context)
+    }
     val toolbarItems = mutableStateListOf<SpatialToolbarItem>()
     val activeDialogs = mutableStateListOf<DecodedCommand.Dialog>()
 
@@ -125,8 +110,10 @@ class PicoSpatialRuntime(
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     @Volatile
     private var primaryNavigator: SpatialNavigator? = null
+    private val secondaryNavigators = ConcurrentHashMap<String, SpatialNavigator>()
     private var minimizedMainWindow = false
-    private val minimizedSecondaryContainers = mutableListOf<Pair<String, String>>()
+    private val minimizedSecondaryContainers = mutableSetOf<Pair<String, String>>()
+    private val minimizedSecondaryNavigators = mutableSetOf<String>()
 
     init {
         installHostCapabilitiesAndHandlers()
@@ -195,10 +182,13 @@ class PicoSpatialRuntime(
         if (stageController.isStageActive) return
         stageController.notifyStageActive(true)
         mainScope.launch {
-            val style = if (stageController.projectionMode == SpatialProjectionMode.CINEMA_2D &&
-                stageController.immersionPercent in 1..99
+            // Default to StageStyle.Full for both VR and Cinema so the video surface renders at
+            // 100% native contrast against a pitch-black theater void (no progressive VST haze).
+            // Only use Mixed passthrough when the caller explicitly requests low immersion (< 50%).
+            val style = if (!stageController.projectionMode.isPanoramicDome &&
+                stageController.immersionPercent in 1..49
             ) {
-                StageStyle.Progressive
+                StageStyle.Mixed
             } else {
                 StageStyle.Full
             }
@@ -209,7 +199,9 @@ class PicoSpatialRuntime(
             }.getOrNull()
 
             if (opened is OpenStageResult.Allowed) {
-                minimizeOpenWindowsForStage(nav)
+                // Best-effort immediate hide; ImmersiveVideoStageScene also retries inside the live
+                // Stage once PICO's SpatialContainerManager registers the Stage Activity as alive.
+                ensureAllWindowsMinimizedForStage()
             } else {
                 Log.w(TAG, "openStage did not return Allowed: $opened")
                 stageController.notifyStageActive(false)
@@ -225,6 +217,8 @@ class PicoSpatialRuntime(
         stageController.notifyStageActive(false)
         if (nav != null) {
             mainScope.launch {
+                // MUST restore 2D WindowContainers BEFORE closeStage(), because PICO OS 6's
+                // restoreSpatialContainer requires an active Stage to succeed.
                 restoreWindowsAfterStage(nav)
                 if (wasActive) {
                     runCatching { nav.closeStage() }
@@ -236,20 +230,57 @@ class PicoSpatialRuntime(
         }
     }
 
-    private fun minimizeOpenWindowsForStage(nav: SpatialNavigator) {
-        minimizedSecondaryContainers.clear()
+    /**
+     * Minimizes the primary `WindowContainer` and every active secondary/media `WindowContainer`.
+     * Returns `true` only once every known 2D window container confirmed `minimizeWindowContainer() == true`.
+     */
+    internal fun ensureAllWindowsMinimizedForStage(): Boolean {
+        val nav = primaryNavigator ?: return false
+        var allSucceeded = true
+
+        // 1. Hide every active secondary/media window via both its own container navigator AND id/tag lookup
         for (win in session.windowHost.activeWindows.toList()) {
             val containerId = when (win.role) {
                 WindowRole.SECONDARY -> SECONDARY_CONTAINER_ID
                 WindowRole.MEDIA_PANEL -> MEDIA_CONTAINER_ID
                 else -> null
+            } ?: continue
+            val pair = containerId to win.windowKey
+            var hidden = minimizedSecondaryContainers.contains(pair) || minimizedSecondaryNavigators.contains(win.windowKey)
+            if (!hidden) {
+                val ownNav = secondaryNavigators[win.windowKey]
+                if (ownNav != null && runCatching { ownNav.minimizeWindowContainer() }.getOrDefault(false)) {
+                    minimizedSecondaryNavigators.add(win.windowKey)
+                    hidden = true
+                }
+                if (runCatching { nav.minimizeWindowContainer(containerId, win.windowKey) }.getOrDefault(false)) {
+                    minimizedSecondaryContainers.add(pair)
+                    hidden = true
+                }
             }
-            if (containerId != null) {
-                val ok = runCatching { nav.minimizeWindowContainer(containerId, win.windowKey) }.getOrDefault(false)
-                if (ok) minimizedSecondaryContainers.add(containerId to win.windowKey)
+            if (!hidden) allSucceeded = false
+        }
+
+        // Also catch any secondary navigator whose window key is still alive
+        for ((key, secNav) in secondaryNavigators.entries.toList()) {
+            if (!minimizedSecondaryNavigators.contains(key)) {
+                if (runCatching { secNav.minimizeWindowContainer() }.getOrDefault(false)) {
+                    minimizedSecondaryNavigators.add(key)
+                }
             }
         }
-        minimizedMainWindow = runCatching { nav.minimizeWindowContainer() }.getOrDefault(false)
+
+        // 2. Hide primary WindowContainer
+        if (!minimizedMainWindow) {
+            val ok = runCatching { nav.minimizeWindowContainer() }.getOrDefault(false)
+            if (ok) {
+                minimizedMainWindow = true
+                Log.i(TAG, "Minimized primary WindowContainer for Stage")
+            } else {
+                allSucceeded = false
+            }
+        }
+        return allSucceeded
     }
 
     private fun restoreWindowsAfterStage(nav: SpatialNavigator) {
@@ -257,6 +288,12 @@ class PicoSpatialRuntime(
             runCatching { nav.restoreWindowContainer() }
             minimizedMainWindow = false
         }
+        for (key in minimizedSecondaryNavigators.toList()) {
+            secondaryNavigators[key]?.let { secNav ->
+                runCatching { secNav.restoreWindowContainer() }
+            }
+        }
+        minimizedSecondaryNavigators.clear()
         for ((containerId, key) in minimizedSecondaryContainers.toList()) {
             runCatching { nav.restoreWindowContainer(containerId, key) }
         }
@@ -265,6 +302,14 @@ class PicoSpatialRuntime(
 
     internal fun attachNavigator(navigator: SpatialNavigator) {
         primaryNavigator = navigator
+    }
+
+    internal fun attachSecondaryNavigator(windowKey: String, navigator: SpatialNavigator) {
+        secondaryNavigators[windowKey] = navigator
+    }
+
+    internal fun detachSecondaryNavigator(windowKey: String, navigator: SpatialNavigator) {
+        secondaryNavigators.remove(windowKey, navigator)
     }
 
     private fun installHostCapabilitiesAndHandlers() {
@@ -277,8 +322,8 @@ class PicoSpatialRuntime(
                 val key = (map["id"] as? String)?.takeIf { it.isNotBlank() } ?: "secondary"
                 val roleStr = (map["role"] as? String) ?: "secondary"
                 val role = if (roleStr == "media") WindowRole.MEDIA_PANEL else WindowRole.SECONDARY
-                val w = (map["width"] as? Number)?.toFloat() ?: if (role == WindowRole.MEDIA_PANEL) 1440f else 960f
-                val h = (map["height"] as? Number)?.toFloat() ?: if (role == WindowRole.MEDIA_PANEL) 810f else 780f
+                val w = (map["width"] as? Number)?.toFloat() ?: if (role == WindowRole.MEDIA_PANEL) 1440f else 1040f
+                val h = (map["height"] as? Number)?.toFloat() ?: if (role == WindowRole.MEDIA_PANEL) 810f else 760f
                 val glass = (map["frostedGlass"] as? Boolean) ?: (role != WindowRole.MEDIA_PANEL)
                 val title = map["title"] as? String
                 session.windowHost.declareWindowSpec(
@@ -306,7 +351,7 @@ class PicoSpatialRuntime(
             reply.resolve(true)
         }
 
-        // 3. Configure floating bottom PICO Design `Toolbar` ornament outside main glass window
+        // 3. Configure floating top dark-glass spatial navigation dock
         nsh.handle("spatial.toolbar.set") { data, reply ->
             val map = data as? Map<*, *>
             val rawItems = map?.get("items") as? List<*>
@@ -318,13 +363,15 @@ class PicoSpatialRuntime(
                     val label = item["label"] as? String ?: id
                     val selected = item["selected"] as? Boolean ?: false
                     val badge = item["badge"] as? String
-                    toolbarItems.add(SpatialToolbarItem(id, label, selected, badge))
+                    val icon = item["icon"] as? String
+                    val dotBadge = item["dotBadge"] as? Boolean ?: false
+                    toolbarItems.add(SpatialToolbarItem(id, label, selected, badge, icon, dotBadge))
                 }
             }
             reply.resolve(true)
         }
 
-        // 4. Full Space Stage (2D Curved IMAX Theater & 180°/360° SBS VR Video)
+        // 4. Full Space Stage (2D/3D Curved IMAX Theater & 180°/360° VR Video)
         nsh.handle("spatial.stage.open") { data, reply ->
             val props = (data as? Map<*, *>) ?: emptyMap<String, Any?>()
             openImmersiveStage(props)
@@ -354,17 +401,19 @@ class PicoSpatialRuntime(
  * Call inside `Application.onCreate()` via `launch { mountNshSpatialApp(runtime) }`.
  */
 fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
-    // 1. Primary Frosted-Glass Planar Window (`ROOT_ID = 1`) + Floating PICO `Toolbar` Ornament
+    val darkScheme = nassavDarkPicoColorScheme()
+
+    // 1. Primary Frosted-Glass Planar Window (`ROOT_ID = 1`) + Top-Edge Smoked-Glass Spatial Dock
     DefaultWindowContainer {
         val rootModifier = Modifier
-            .windowConstraints(minWidth = 720.dp, minHeight = 520.dp)
+            .windowConstraints(minWidth = 760.dp, minHeight = 520.dp)
             .fillMaxSize()
         val navigator = LocalSpatialNavigator.current
         LaunchedEffect(navigator) {
             runtime.attachNavigator(navigator)
         }
         CompositionLocalProvider(LocalSpatialDecorator provides PicoSpatialDecorator) {
-            PicoTheme {
+            PicoTheme(colorScheme = darkScheme) {
                 Box(modifier = rootModifier) {
                     NshWindowRootSurface(
                         session = runtime.session,
@@ -372,40 +421,17 @@ fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
                         isFrostedGlassWindow = true,
                     )
 
-                    // Floating PICO Design Toolbar ornament anchored outside bottom center of main window
-                    if (runtime.toolbarItems.isNotEmpty()) {
-                        Toolbar(cornerSize = 26.dp) {
-                            for (item in runtime.toolbarItems) {
-                                val colors = if (item.selected) {
-                                    ButtonDefaults.buttonColors(
-                                        containerColor = CinemaGold,
-                                        contentColor = CinemaInk,
-                                    )
-                                } else {
-                                    ButtonDefaults.buttonColors(
-                                        containerColor = CinemaPillSurface,
-                                        contentColor = Color.White.copy(alpha = 0.9f),
-                                    )
-                                }
-                                Button(
-                                    onClick = {
-                                        runtime.session.nshView.send(
-                                            "spatial.toolbar.select",
-                                            mapOf("id" to item.id)
-                                        )
-                                    },
-                                    colors = colors,
-                                    modifier = Modifier.padding(horizontal = 4.dp),
-                                ) {
-                                    val title = if (!item.badge.isNullOrEmpty()) "${item.label} · ${item.badge}" else item.label
-                                    Text(
-                                        text = title,
-                                        fontSize = 15.sp,
-                                        fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
-                                }
-                            }
-                        }
+                    // Top-edge smoked-glass spatial navigation dock (PICO OS 6 TabBar position)
+                    if (runtime.toolbarItems.isNotEmpty() && !runtime.stageController.isStageActive) {
+                        PicoSpatialTopNavigationDock(
+                            items = runtime.toolbarItems.toList(),
+                            onSelect = { id ->
+                                runtime.session.nshView.send(
+                                    "spatial.toolbar.select",
+                                    mapOf("id" to id),
+                                )
+                            },
+                        )
                     }
 
                     // Native system alert dialogs
@@ -444,16 +470,29 @@ fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
         }
     }
 
-    // 2. Independent Movable Secondary Frosted-Glass Windows (`<SpatialWindow id="detail" />`)
+    // 2. Side-by-Side Secondary Frosted-Glass Windows (`detail` / `explore-detail`)
+    // Placed 56dp to the right of the primary window at matching 860dp height per PICO OS 6 guidelines!
     WindowContainer(
         id = PicoSpatialRuntime.SECONDARY_CONTAINER_ID,
         form = Form.Planar,
         resizeType = ContainerResizeType.ContentMinSize,
-        defaultSize = WindowContainerSize(width = 960.dp, height = 780.dp),
+        defaultSize = WindowContainerSize(width = 1040.dp, height = 860.dp),
         enableMaterialBackground = true,
+        placement = {
+            val anchor = containers.firstOrNull {
+                it.id != PicoSpatialRuntime.SECONDARY_CONTAINER_ID &&
+                    it.id != PicoSpatialRuntime.MEDIA_CONTAINER_ID
+            }
+            if (anchor != null) Placement.right(anchor, offset = 56.dp) else Placement.none()
+        },
     ) {
         val windowKey = this.bundle?.getString(PicoSpatialRuntime.EXTRA_WINDOW_KEY)
-        SecondarySpatialWindowContent(runtime = runtime, windowKey = windowKey, frostedGlass = true)
+        SecondarySpatialWindowContent(
+            runtime = runtime,
+            windowKey = windowKey,
+            frostedGlass = true,
+            darkScheme = darkScheme,
+        )
     }
 
     // 3. Independent Borderless 2D Floating Media Window (`<SpatialWindow id="player" role="media" />`)
@@ -465,12 +504,22 @@ fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
         enableMaterialBackground = false,
     ) {
         val windowKey = this.bundle?.getString(PicoSpatialRuntime.EXTRA_WINDOW_KEY)
-        SecondarySpatialWindowContent(runtime = runtime, windowKey = windowKey, frostedGlass = false)
+        SecondarySpatialWindowContent(
+            runtime = runtime,
+            windowKey = windowKey,
+            frostedGlass = false,
+            darkScheme = darkScheme,
+        )
     }
 
-    // 4. Full Space Immersive Stage (180°/360° SBS 8K VR Dome & 2D Curved IMAX Cinema + Floating HUD)
-    Stage(id = PicoSpatialRuntime.STAGE_CONTAINER_ID) {
-        PicoTheme {
+    // 4. Full Space Immersive Stage (180°/360° 3D VR Dome & 2D/3D Curved IMAX Cinema + Floating HUD)
+    // Configured with default 95% immersion & Brightness.Dark so cinema launches in deep theater darkness.
+    Stage(
+        id = PicoSpatialRuntime.STAGE_CONTAINER_ID,
+        immersion = createStageImmersion(95, 20, 100),
+        brightness = Brightness.Dark,
+    ) {
+        PicoTheme(colorScheme = darkScheme) {
             ImmersiveVideoStageScene(runtime = runtime)
         }
     }
@@ -481,11 +530,21 @@ private fun WindowContainerConstraintsScope.SecondarySpatialWindowContent(
     runtime: PicoSpatialRuntime,
     windowKey: String?,
     frostedGlass: Boolean,
+    darkScheme: ColorScheme,
 ) {
     val rootModifier = Modifier
-        .windowConstraints(minWidth = 480.dp, minHeight = 360.dp)
+        .windowConstraints(minWidth = 520.dp, minHeight = 400.dp)
         .fillMaxSize()
     val navigator = LocalSpatialNavigator.current
+    val effectiveKey = windowKey ?: if (frostedGlass) "secondary" else "media"
+
+    DisposableEffect(effectiveKey, navigator) {
+        runtime.attachSecondaryNavigator(effectiveKey, navigator)
+        onDispose {
+            runtime.detachSecondaryNavigator(effectiveKey, navigator)
+        }
+    }
+
     val descriptor = if (windowKey != null) {
         runtime.session.windowHost.activeWindows.lastOrNull { it.windowKey == windowKey }
     } else {
@@ -511,310 +570,13 @@ private fun WindowContainerConstraintsScope.SecondarySpatialWindowContent(
             }
         }
         CompositionLocalProvider(LocalSpatialDecorator provides PicoSpatialDecorator) {
-            PicoTheme {
+            PicoTheme(colorScheme = darkScheme) {
                 Box(modifier = rootModifier) {
                     NshWindowRootSurface(
                         session = runtime.session,
                         rootNodeId = descriptor.rootNodeId,
                         isFrostedGlassWindow = frostedGlass,
                     )
-                }
-            }
-        }
-    }
-}
-
-private data class StageMeshKey(
-    val mode: SpatialProjectionMode,
-    val aspectHundredths: Int,
-    val recenterGen: Int,
-)
-
-private fun buildStageVideoComponent(
-    mode: SpatialProjectionMode,
-    aspectRatio: Float,
-    surfaceHolder: SurfaceRenderTexture,
-): VideoComponent {
-    val mesh = when (mode) {
-        SpatialProjectionMode.VR_180_SBS -> SpatialVideoMeshes.create180Hemisphere(radiusMeters = 6.0f)
-        SpatialProjectionMode.VR_360_SBS,
-        SpatialProjectionMode.VR_360_MONO -> MeshResource.createSphere(6.5f)
-        SpatialProjectionMode.CINEMA_2D -> {
-            val safeAspect = aspectRatio.coerceIn(0.4f, 3.2f)
-            var widthM = 4.4f
-            var heightM = widthM / safeAspect
-            if (heightM > 2.65f) {
-                heightM = 2.65f
-                widthM = heightM * safeAspect
-            }
-            SpatialVideoMeshes.createCurvedCinemaScreen(
-                widthMeters = widthM,
-                heightMeters = heightM,
-                distanceMeters = 3.6f,
-            )
-        }
-    }
-    val dimMode = when (mode) {
-        SpatialProjectionMode.VR_180_SBS,
-        SpatialProjectionMode.VR_360_SBS -> VideoDimensionMode.SIDE_BY_SIDE
-        else -> VideoDimensionMode.MONO
-    }
-    val culling = when (mode) {
-        SpatialProjectionMode.VR_360_SBS,
-        SpatialProjectionMode.VR_360_MONO -> MaterialCullingMode.FRONT
-        else -> MaterialCullingMode.NONE
-    }
-    val videoMaterial = VideoMaterial(
-        BlendingMode.OPAQUE,
-        dimMode,
-        culling,
-        Color4.BLACK,
-    )
-    if (surfaceHolder.valid) {
-        videoMaterial.bindSurfaceRenderTexture(surfaceHolder)
-    }
-    return VideoComponent(mesh, videoMaterial).apply {
-        if (dimMode == VideoDimensionMode.SIDE_BY_SIDE) {
-            setDisplayMode(DisplayMode.STEREO)
-        }
-    }
-}
-
-@Composable
-private fun ImmersiveVideoStageScene(runtime: PicoSpatialRuntime) {
-    val ctrl = runtime.stageController
-    val recenterMgr = LocalSpatialContainerRecenterManager.current
-
-    // Single stable Entity + SurfaceRenderTexture for the entire Stage lifetime so aspect/mode changes
-    // never drop the bound ExoPlayer Surface.
-    val videoEntity = remember { Entity() }
-    val hudEntity = remember { Entity() }
-    val surfaceHolder = remember { SurfaceRenderTexture().apply { toGlobal() } }
-    val appliedMeshKey = remember { arrayOf<StageMeshKey?>(null) }
-
-    DisposableEffect(recenterMgr) {
-        val listener = object : SpatialContainerRecenterListener {
-            override fun onRecenter() {
-                ctrl.triggerRecenter()
-            }
-        }
-        runCatching { recenterMgr.register(listener) }
-        onDispose {
-            runCatching { recenterMgr.unregister(listener) }
-            ctrl.detachSurface()
-            runCatching { videoEntity.destroy() }
-            runCatching { hudEntity.destroy() }
-        }
-    }
-
-    val mode = ctrl.projectionMode
-    val aspect = ctrl.aspectRatio
-    val recenterGen = ctrl.recenterGeneration
-    val currentMeshKey = StageMeshKey(mode, (aspect * 100f).roundToInt(), recenterGen)
-
-    // Ergonomic floating HUD positioned ~1.65m forward and comfortably below center gaze
-    val hudAttachment = attachmentPanelComponent(size = panelSize(820.dp, 240.dp)) {
-        StageFloatingHud(
-            controller = ctrl,
-            onExitStage = { runtime.closeImmersiveStage() },
-        )
-    }
-
-    SpatialView(
-        modifier = Modifier.fillMaxSize(),
-        update = { _, _ ->
-            if (appliedMeshKey[0] != currentMeshKey) {
-                appliedMeshKey[0] = currentMeshKey
-                videoEntity.components[VideoComponent::class.java] =
-                    buildStageVideoComponent(mode, aspect, surfaceHolder)
-            }
-        },
-        initial = { content, _ ->
-            if (surfaceHolder.valid) {
-                surfaceHolder.acquireSurface()?.let { surface ->
-                    ctrl.attachSurface(surface)
-                }
-            }
-            appliedMeshKey[0] = currentMeshKey
-            videoEntity.components[TransformComponent::class.java] = TransformComponent().apply {
-                setPosition(Vector3(0f, 1.5f, 0f)) // Eye-level origin in Stage
-            }
-            videoEntity.components[VideoComponent::class.java] =
-                buildStageVideoComponent(mode, aspect, surfaceHolder)
-            content.addEntity(videoEntity)
-
-            hudEntity.components[TransformComponent::class.java] = TransformComponent().apply {
-                setPosition(Vector3(0f, 0.98f, -1.65f))
-            }
-            hudEntity.components.set(hudAttachment)
-            content.addEntity(hudEntity)
-        },
-    )
-}
-
-@Composable
-private fun StageFloatingHud(
-    controller: PicoStageVideoController,
-    onExitStage: () -> Unit,
-) {
-    val neutralBtn = ButtonDefaults.buttonColors(
-        containerColor = CinemaPillSurface,
-        contentColor = Color.White,
-    )
-    val accentBtn = ButtonDefaults.buttonColors(
-        containerColor = CinemaGold,
-        contentColor = CinemaInk,
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Bottom,
-    ) {
-        // Stereo-comfortable subtitle cue placed above HUD bar
-        if (controller.subtitleCue.isNotBlank()) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xD00A0A0E))
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = controller.subtitleCue,
-                    color = Color.White,
-                    fontSize = 20.sp,
-                )
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-        }
-
-        if (!controller.hudVisible) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xE8101218))
-                    .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(999.dp))
-                    .spatialHoverEffect()
-                    .clickable { controller.hudVisible = true }
-                    .padding(horizontal = 24.dp, vertical = 10.dp)
-            ) {
-                Text("显示播控", color = Color.White.copy(alpha = 0.94f), fontSize = 14.sp)
-            }
-            return@Column
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xEC101218))
-                .border(1.dp, Color(0x38FFFFFF), RoundedCornerShape(24.dp))
-                .padding(horizontal = 22.dp, vertical = 14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = controller.title.ifBlank {
-                        when (controller.projectionMode) {
-                            SpatialProjectionMode.VR_180_SBS -> "180° 3D VR"
-                            SpatialProjectionMode.VR_360_SBS -> "360° 3D VR"
-                            SpatialProjectionMode.VR_360_MONO -> "360° VR"
-                            SpatialProjectionMode.CINEMA_2D -> "空间巨幕影院"
-                        }
-                    },
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f).padding(end = 12.dp),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        colors = neutralBtn,
-                        onClick = {
-                            val next = when (controller.projectionMode) {
-                                SpatialProjectionMode.CINEMA_2D -> SpatialProjectionMode.VR_180_SBS
-                                SpatialProjectionMode.VR_180_SBS -> SpatialProjectionMode.VR_360_SBS
-                                else -> SpatialProjectionMode.CINEMA_2D
-                            }
-                            controller.projectionMode = next
-                            controller.onHudEvent?.invoke("modeChange", next.name)
-                        },
-                    ) {
-                        Text(
-                            when (controller.projectionMode) {
-                                SpatialProjectionMode.VR_180_SBS -> "180° SBS"
-                                SpatialProjectionMode.VR_360_SBS -> "360° SBS"
-                                SpatialProjectionMode.VR_360_MONO -> "360°"
-                                SpatialProjectionMode.CINEMA_2D -> "2D 巨幕"
-                            },
-                            fontSize = 13.sp,
-                        )
-                    }
-                    Button(colors = neutralBtn, onClick = { controller.hudVisible = false }) {
-                        Text("隐藏", fontSize = 13.sp)
-                    }
-                    Button(colors = accentBtn, onClick = onExitStage) {
-                        Text("退出沉浸", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            val duration = controller.durationMs.coerceAtLeast(1f)
-            val progress = (controller.positionMs / duration).coerceIn(0f, 1f)
-            Slider(
-                value = progress,
-                onValueChange = { frac ->
-                    val seekMs = (frac * duration).toLong()
-                    controller.positionMs = seekMs.toFloat()
-                    controller.onHudEvent?.invoke("seekMs", seekMs)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(colors = neutralBtn, onClick = { controller.onHudEvent?.invoke("skipMs", -10_000) }) {
-                        Text("-10s", fontSize = 14.sp)
-                    }
-                    Button(
-                        colors = accentBtn,
-                        onClick = {
-                            val next = !controller.isPlaying
-                            controller.isPlaying = next
-                            controller.onHudEvent?.invoke(if (next) "play" else "pause", null)
-                        },
-                    ) {
-                        Text(if (controller.isPlaying) "暂停" else "播放", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Button(colors = neutralBtn, onClick = { controller.onHudEvent?.invoke("skipMs", 30_000) }) {
-                        Text("+30s", fontSize = 14.sp)
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(colors = neutralBtn, onClick = { controller.triggerRecenter() }) {
-                        Text("视角回正", fontSize = 13.sp)
-                    }
-                    Button(colors = neutralBtn, onClick = { controller.onHudEvent?.invoke("prevVideo", null) }) {
-                        Text("上一部", fontSize = 13.sp)
-                    }
-                    Button(colors = neutralBtn, onClick = { controller.onHudEvent?.invoke("nextVideo", null) }) {
-                        Text("下一部", fontSize = 13.sp)
-                    }
                 }
             }
         }
