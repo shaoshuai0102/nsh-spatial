@@ -15,6 +15,79 @@ import com.longbridge.nsh.compose.window.AppWindowHost
 import java.util.concurrent.ConcurrentHashMap
 
 /**
+ * Coordinates single-owner raw touch (`Native.TOUCH = 39`) dispatch across nested Compose
+ * `pointerInput` scopes.
+ *
+ * In Jetpack Compose, `PointerEventPass.Main` runs bottom-up (deepest child first, then ancestors).
+ * Because `Native.touch` already performs capture (`onTouchStartCapture`) and bubble (`onTouchStart`)
+ * along `NodeTree.ancestorPath(targetNodeId)` inside `libnsh.so`, allowing multiple `wantsTouch`
+ * ancestors to dispatch `Native.touch` for the same pointer causes duplicate DOWN/MOVE streams and
+ * leaks active pointer IDs if an inner virtualized node unmounts or a scroll container cancels the
+ * scope. [TouchOwnershipRegistry] guarantees:
+ * 1. Only the deepest `wantsTouch` node claims a raw pointer ID and dispatches `DOWN/MOVE/UP`;
+ * 2. Coroutine cancellation or Composable disposal always releases owned pointers so the caller can
+ *    emit `phase = 3 (CANCEL)` and keep `libnsh.so`'s active touch table leak-free (`touches.length == 1`).
+ */
+class TouchOwnershipRegistry {
+    private data class Claim(
+        val ownerNodeId: Int,
+        val nshPointerId: Int,
+    )
+
+    private val claimsByRawPointer = HashMap<Long, Claim>(4)
+    private var nextPointerSeq = 1
+
+    @Synchronized
+    fun tryClaim(rawPointerId: Long, nodeId: Int): Int {
+        val existing = claimsByRawPointer[rawPointerId]
+        if (existing != null) {
+            return if (existing.ownerNodeId == nodeId) existing.nshPointerId else -1
+        }
+        val assigned = nextPointerSeq
+        nextPointerSeq = if (nextPointerSeq >= 0x3fffffff) 1 else nextPointerSeq + 1
+        claimsByRawPointer[rawPointerId] = Claim(ownerNodeId = nodeId, nshPointerId = assigned)
+        return assigned
+    }
+
+    @Synchronized
+    fun ownedPointerId(rawPointerId: Long, nodeId: Int): Int {
+        val existing = claimsByRawPointer[rawPointerId] ?: return -1
+        return if (existing.ownerNodeId == nodeId) existing.nshPointerId else -1
+    }
+
+    @Synchronized
+    fun release(rawPointerId: Long, nodeId: Int): Int {
+        val existing = claimsByRawPointer[rawPointerId] ?: return -1
+        if (existing.ownerNodeId != nodeId) return -1
+        claimsByRawPointer.remove(rawPointerId)
+        return existing.nshPointerId
+    }
+
+    @Synchronized
+    fun releaseAllForNode(nodeId: Int): IntArray {
+        if (claimsByRawPointer.isEmpty()) return IntArray(0)
+        val released = ArrayList<Int>(2)
+        val iter = claimsByRawPointer.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (entry.value.ownerNodeId == nodeId) {
+                released.add(entry.value.nshPointerId)
+                iter.remove()
+            }
+        }
+        return released.toIntArray()
+    }
+
+    @Synchronized
+    fun activeCount(): Int = claimsByRawPointer.size
+
+    @Synchronized
+    fun clear() {
+        claimsByRawPointer.clear()
+    }
+}
+
+/**
  * First-class Compose component factory (`registerComposeComponent`) allowing spatial extensions
  * (such as a 3D `SpatialView` / `VideoComponent` surface) to render directly in the Compose tree
  * without an `AndroidView` wrapper.
@@ -41,6 +114,7 @@ class ComposeEngineSession(
     val nshView: NshView = NshView(appContext, trace)
     val tree: NodeTree = NodeTree(windowHost)
     val imageLoader: ComposeImageLoader = ComposeImageLoader { nshView }
+    val touchOwnership: TouchOwnershipRegistry = TouchOwnershipRegistry()
 
     private val composeComponents = ConcurrentHashMap<String, ComposeComponentFactory>()
     private val legacyComponentInstances = ConcurrentHashMap<Int, NshComponent>()
@@ -76,6 +150,7 @@ class ComposeEngineSession(
             }
 
             override fun onAppStopped() {
+                touchOwnership.clear()
                 destroyAllLegacyComponents()
                 tree.clear()
             }
@@ -154,6 +229,7 @@ class ComposeEngineSession(
     }
 
     fun destroy() {
+        touchOwnership.clear()
         destroyAllLegacyComponents()
         nshView.destroy()
     }

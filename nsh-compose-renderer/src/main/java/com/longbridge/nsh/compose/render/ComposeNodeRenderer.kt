@@ -49,11 +49,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -300,12 +302,18 @@ fun ComposeNodeSubtree(
 
     val interactionSource = remember(node.id) { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    var isHovered by remember(node.id) { mutableStateOf(false) }
+
+    LaunchedEffect(node.id, isPressed, isHovered) {
+        // STATE_PRESSED = 1, STATE_HOVERED = 2
+        val tracked = node.trackedStates and 3
+        if (tracked != 0) {
+            val mask = ((if (isPressed) 1 else 0) or (if (isHovered) 2 else 0)) and tracked
+            SpatialJniBridge.dispatchStates(session.nshView, node.id, mask)
+        }
+    }
 
     LaunchedEffect(node.id, isPressed) {
-        // STATE_PRESSED = 1
-        if ((node.trackedStates and 1) != 0) {
-            SpatialJniBridge.dispatchStates(session.nshView, node.id, if (isPressed) 1 else 0)
-        }
         val pressInBit = 1L shl SpatialJniBridge.EVENT_PRESS_IN
         val pressOutBit = 1L shl SpatialJniBridge.EVENT_PRESS_OUT
         if (isPressed && (node.eventsLow and pressInBit) != 0L) {
@@ -328,7 +336,7 @@ fun ComposeNodeSubtree(
     mod = decorator.decorateNode(
         modifier = mod,
         node = node,
-        isHoveredOrPressed = isPressed,
+        isHoveredOrPressed = isPressed || isHovered,
         isRootOfGlassWindow = isWindowRoot && isFrostedGlassWindow,
     )
 
@@ -350,13 +358,18 @@ fun ComposeNodeSubtree(
         rotationY = if (anim.has(9)) anim.rotateYDeg else (style?.rotateYDeg ?: 0f)
     }
 
-    // Spatial gaze hover decoration (outer hover scale + rounded clip + rounded highlight)
+    // Spatial gaze hover decoration (single-layer clipped highlight on cards, grouped scale + clipped
+    // highlight on compact buttons). Only apply a separate `.clip(shape)` when `decorateInteractive`
+    // did not already attach its rounded clip layer.
+    val beforeInteractive = mod
     if (node.isInteractive && selfAcceptsPointer) {
         mod = decorator.decorateInteractive(mod, node, radii, maxRadius)
     }
 
-    if (style?.clipOverflow == true || maxRadius > 0f) {
+    if (mod === beforeInteractive && (style?.clipOverflow == true || maxRadius > 0f)) {
         mod = mod.clip(shape)
+    } else if (mod !== beforeInteractive && style?.clipOverflow == true && maxRadius <= 0f) {
+        mod = mod.clip(RectangleShape)
     }
 
     // Background fill: on a frosted-glass spatial window, only the base root wrapper chain uses
@@ -420,64 +433,170 @@ fun ComposeNodeSubtree(
         mod = mod.testTag(tag)
     }
 
-    // Raw touch event forwarding (`Native.TOUCH = 39`, used by progress scrubbers, drag sheets, etc.)
-    if (node.wantsTouch && selfAcceptsPointer) {
-        var rootOffsetX by remember(node.id) { mutableStateOf(0f) }
-        var rootOffsetY by remember(node.id) { mutableStateOf(0f) }
+    // Hover event forwarding (`MOUSE_ENTER = 51`, `MOUSE_LEAVE = 52`, `STATE_HOVERED = 2`, used by
+    // inline video card previews and hover states under PICO ray/pointer/mouse input).
+    // Uses `PointerEventPass.Initial` without consuming so both parent cards (`VideoCard`) and child
+    // hit surfaces (`CardPreview`) observe enter/exit symmetrically.
+    if (node.wantsHover && selfAcceptsPointer) {
         val densityVal = density.density
-        mod = mod
-            .onGloballyPositioned { coords ->
-                val pos = coords.positionInRoot()
-                rootOffsetX = pos.x
-                rootOffsetY = pos.y
+        val latestEventsLow by rememberUpdatedState(node.eventsLow)
+        DisposableEffect(node.id) {
+            onDispose {
+                if (isHovered) {
+                    isHovered = false
+                    if ((latestEventsLow and (1L shl SpatialJniBridge.EVENT_MOUSE_LEAVE)) != 0L) {
+                        SpatialJniBridge.dispatchEvent(
+                            session.nshView,
+                            node.id,
+                            SpatialJniBridge.EVENT_MOUSE_LEAVE,
+                            0f,
+                            0f,
+                            0,
+                        )
+                    }
+                }
             }
-            .pointerInput(node.id, densityVal) {
-                awaitPointerEventScope {
-                    var activePointerId = -1
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: continue
-                        val localXDp = change.position.x / densityVal
-                        val localYDp = change.position.y / densityVal
-                        val pageXDp = (rootOffsetX + change.position.x) / densityVal
-                        val pageYDp = (rootOffsetY + change.position.y) / densityVal
-                        val uptime = SystemClock.uptimeMillis()
-                        when (event.type) {
-                            PointerEventType.Press -> {
-                                activePointerId = change.id.value.toInt().and(0x7fffffff).coerceAtLeast(1)
-                                val path = session.tree.ancestorPath(node.id)
-                                SpatialJniBridge.dispatchSingleTouch(
-                                    session.nshView, 0, activePointerId, node.id, path,
-                                    pageXDp, pageYDp, localXDp, localYDp, uptime,
-                                )
-                            }
-                            PointerEventType.Move -> {
-                                if (activePointerId >= 0) {
-                                    SpatialJniBridge.dispatchSingleTouch(
-                                        session.nshView, 1, activePointerId, node.id, null,
-                                        pageXDp, pageYDp, localXDp, localYDp, uptime,
+        }
+        mod = mod.pointerInput(node.id, densityVal) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull()
+                    val localXDp = (change?.position?.x ?: 0f) / densityVal
+                    val localYDp = (change?.position?.y ?: 0f) / densityVal
+                    when (event.type) {
+                        PointerEventType.Enter -> {
+                            if (!isHovered) {
+                                isHovered = true
+                                if ((latestEventsLow and (1L shl SpatialJniBridge.EVENT_MOUSE_ENTER)) != 0L) {
+                                    SpatialJniBridge.dispatchEvent(
+                                        session.nshView,
+                                        node.id,
+                                        SpatialJniBridge.EVENT_MOUSE_ENTER,
+                                        localXDp,
+                                        localYDp,
+                                        0,
                                     )
-                                }
-                            }
-                            PointerEventType.Release -> {
-                                if (activePointerId >= 0) {
-                                    SpatialJniBridge.dispatchSingleTouch(
-                                        session.nshView, 2, activePointerId, node.id, null,
-                                        pageXDp, pageYDp, localXDp, localYDp, uptime,
-                                    )
-                                    activePointerId = -1
-                                }
-                            }
-                            else -> {
-                                if (activePointerId >= 0 && !change.pressed) {
-                                    SpatialJniBridge.dispatchSingleTouch(
-                                        session.nshView, 3, activePointerId, node.id, null,
-                                        pageXDp, pageYDp, localXDp, localYDp, uptime,
-                                    )
-                                    activePointerId = -1
                                 }
                             }
                         }
+                        PointerEventType.Exit -> {
+                            if (isHovered) {
+                                isHovered = false
+                                if ((latestEventsLow and (1L shl SpatialJniBridge.EVENT_MOUSE_LEAVE)) != 0L) {
+                                    SpatialJniBridge.dispatchEvent(
+                                        session.nshView,
+                                        node.id,
+                                        SpatialJniBridge.EVENT_MOUSE_LEAVE,
+                                        localXDp,
+                                        localYDp,
+                                        0,
+                                    )
+                                }
+                            }
+                        }
+                        else -> {}
+                    }
+                }
+            }
+        }
+    }
+
+    // Raw touch event forwarding (`Native.TOUCH = 39`, used by progress scrubbers, drag sheets,
+    // card preview hold gestures, and pager touch capture).
+    // Coordinated via `session.touchOwnership` so only the deepest `wantsTouch` node dispatches a
+    // single `Native.touch` stream per pointer (bubbling/capturing along `ancestorPath` in Rust) and
+    // any coroutine cancellation or virtualized unmount always emits `phase = 3 (CANCEL)`.
+    if (node.wantsTouch && selfAcceptsPointer) {
+        var layoutCoords by remember(node.id) { mutableStateOf<LayoutCoordinates?>(null) }
+        val densityVal = density.density
+        DisposableEffect(node.id) {
+            onDispose {
+                val leaked = session.touchOwnership.releaseAllForNode(node.id)
+                val now = SystemClock.uptimeMillis()
+                for (pid in leaked) {
+                    SpatialJniBridge.dispatchSingleTouch(
+                        session.nshView, 3, pid, node.id, null,
+                        0f, 0f, 0f, 0f, now,
+                    )
+                }
+            }
+        }
+        mod = mod
+            .onGloballyPositioned { coords ->
+                layoutCoords = coords
+            }
+            .pointerInput(node.id, densityVal) {
+                try {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull() ?: continue
+                            val rawId = change.id.value
+                            val localPos = change.position
+                            val rootPos = layoutCoords
+                                ?.takeIf { it.isAttached }
+                                ?.localToRoot(localPos)
+                                ?: Offset(
+                                    x = (frame.xDp * densityVal) + localPos.x,
+                                    y = (frame.yDp * densityVal) + localPos.y,
+                                )
+                            val localXDp = localPos.x / densityVal
+                            val localYDp = localPos.y / densityVal
+                            val pageXDp = rootPos.x / densityVal
+                            val pageYDp = rootPos.y / densityVal
+                            val uptime = SystemClock.uptimeMillis()
+                            when (event.type) {
+                                PointerEventType.Press -> {
+                                    val claimedId = session.touchOwnership.tryClaim(rawId, node.id)
+                                    if (claimedId > 0) {
+                                        val path = session.tree.ancestorPath(node.id)
+                                        SpatialJniBridge.dispatchSingleTouch(
+                                            session.nshView, 0, claimedId, node.id, path,
+                                            pageXDp, pageYDp, localXDp, localYDp, uptime,
+                                        )
+                                    }
+                                }
+                                PointerEventType.Move -> {
+                                    val ownedId = session.touchOwnership.ownedPointerId(rawId, node.id)
+                                    if (ownedId > 0) {
+                                        SpatialJniBridge.dispatchSingleTouch(
+                                            session.nshView, 1, ownedId, node.id, null,
+                                            pageXDp, pageYDp, localXDp, localYDp, uptime,
+                                        )
+                                    }
+                                }
+                                PointerEventType.Release -> {
+                                    val releasedId = session.touchOwnership.release(rawId, node.id)
+                                    if (releasedId > 0) {
+                                        SpatialJniBridge.dispatchSingleTouch(
+                                            session.nshView, 2, releasedId, node.id, null,
+                                            pageXDp, pageYDp, localXDp, localYDp, uptime,
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    if (!change.pressed) {
+                                        val cancelledId = session.touchOwnership.release(rawId, node.id)
+                                        if (cancelledId > 0) {
+                                            SpatialJniBridge.dispatchSingleTouch(
+                                                session.nshView, 3, cancelledId, node.id, null,
+                                                pageXDp, pageYDp, localXDp, localYDp, uptime,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    val remaining = session.touchOwnership.releaseAllForNode(node.id)
+                    val now = SystemClock.uptimeMillis()
+                    for (pid in remaining) {
+                        SpatialJniBridge.dispatchSingleTouch(
+                            session.nshView, 3, pid, node.id, null,
+                            0f, 0f, 0f, 0f, now,
+                        )
                     }
                 }
             }

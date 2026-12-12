@@ -14,6 +14,7 @@ import com.longbridge.nsh.compose.protocol.MountOpcodes
 import com.longbridge.nsh.compose.protocol.NodeKinds
 import com.longbridge.nsh.compose.protocol.NshProtocolVersion
 import com.longbridge.nsh.compose.render.ChildOutsetDp
+import com.longbridge.nsh.compose.render.TouchOwnershipRegistry
 import com.longbridge.nsh.compose.render.computeUnclippedChildOutsetDp
 import com.longbridge.nsh.compose.render.sanitizeCornerRadiiDp
 import com.longbridge.nsh.compose.tree.NodeFrame
@@ -332,6 +333,50 @@ class BatchDecoderAndWindowModelTest {
         assertEquals(640f, refreshed.defaultWidthDp, 0.001f)
         assertEquals(800f, refreshed.defaultHeightDp, 0.001f)
         assertEquals(640f, host.latestSpecForRole(WindowRole.SECONDARY)!!.defaultWidthDp, 0.001f)
+    }
+
+    @Test
+    fun `TouchOwnershipRegistry enforces deepest-child single-owner touch stream and leak-free cancel cleanup`() {
+        val registry = TouchOwnershipRegistry()
+
+        // Deepest child (CardPreview node 300) claims raw pointer 7L first during bottom-up Main pass
+        val childPid = registry.tryClaim(rawPointerId = 7L, nodeId = 300)
+        assertTrue(childPid > 0)
+        assertEquals(1, registry.activeCount())
+
+        // Ancestors (VideoLibraryList 200 and HorizontalPagerScroll 100) must NOT duplicate-dispatch
+        assertEquals(-1, registry.tryClaim(rawPointerId = 7L, nodeId = 200))
+        assertEquals(-1, registry.tryClaim(rawPointerId = 7L, nodeId = 100))
+        assertEquals(childPid, registry.ownedPointerId(rawPointerId = 7L, nodeId = 300))
+        assertEquals(-1, registry.ownedPointerId(rawPointerId = 7L, nodeId = 100))
+        assertEquals(-1, registry.release(rawPointerId = 7L, nodeId = 100))
+
+        // Coroutine cancellation / virtualized unmount on child 300 releases all owned pointers for CANCEL emission
+        val leaked = registry.releaseAllForNode(300)
+        assertEquals(listOf(childPid), leaked.toList())
+        assertEquals(0, registry.activeCount())
+
+        // Subsequent tap claims cleanly with activeCount == 1 (never stuck with ghost pointer)
+        val nextPid = registry.tryClaim(rawPointerId = 8L, nodeId = 301)
+        assertTrue(nextPid > 0 && nextPid != childPid)
+        assertEquals(nextPid, registry.release(rawPointerId = 8L, nodeId = 301))
+        assertEquals(0, registry.activeCount())
+    }
+
+    @Test
+    fun `NodeState wantsHover detects MOUSE_ENTER, MOUSE_LEAVE, and tracked STATE_HOVERED`() {
+        val node = NodeState(500, NodeKinds.VIEW)
+        assertFalse(node.wantsHover)
+
+        node.eventsLow = 1L shl 51 // EVENT_MOUSE_ENTER
+        assertTrue(node.wantsHover)
+
+        node.eventsLow = 1L shl 52 // EVENT_MOUSE_LEAVE
+        assertTrue(node.wantsHover)
+
+        node.eventsLow = 0L
+        node.trackedStates = 2 // STATE_HOVERED
+        assertTrue(node.wantsHover)
     }
 
     private fun testStyle(id: Int, clipOverflow: Boolean, backgroundArgb: Int): DecodedStyle = DecodedStyle(

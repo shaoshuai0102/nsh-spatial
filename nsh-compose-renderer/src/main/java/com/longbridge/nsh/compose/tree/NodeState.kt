@@ -172,6 +172,14 @@ class NodeState(
     val wantsTouch: Boolean
         get() = (eventsLow and (1L shl 39)) != 0L
 
+    /** Whether this node subscribes to hover events (`MOUSE_ENTER = 51`, `MOUSE_LEAVE = 52`) or `STATE_HOVERED = 2`. */
+    val wantsHover: Boolean
+        get() {
+            val hoverMask = (1L shl 51) or (1L shl 52)
+            if ((eventsLow and hoverMask) != 0L) return true
+            return (trackedStates and 2) != 0
+        }
+
     /** Whether this node listens to press / long-press / hover interactions. */
     val isInteractive: Boolean
         get() {

@@ -11,10 +11,10 @@ import com.longbridge.nsh.compose.render.SpatialDecorator
 import com.longbridge.nsh.compose.render.sanitizeCornerRadiiDp
 import com.longbridge.nsh.compose.tree.NodeState
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffectGroup
 import com.pico.spatial.ui.foundation.hover.tween
 import com.pico.spatial.ui.foundation.layout.offset
 import com.pico.spatial.ui.foundation.material.backgroundMaterial
-import com.pico.spatial.ui.graphics.SpatialHoverStyle
 import com.pico.spatial.ui.platform.Material
 import com.pico.spatial.ui.platform.MaterialHighlight
 import kotlin.math.min
@@ -39,8 +39,9 @@ internal data class SpatialHoverSpec(
  *   `rounded-full` capsules like Detail Play buttons always clip to an exact pill shape);
  * - Gives transparent icon hit-boxes (`<= 64dp`, ~square) a circular hover halo and transparent
  *   text/row buttons a soft `10dp` rounded halo instead of an unclipped sharp rectangle;
- * - Applies tactile `1.06x` gaze scale on compact buttons/chips and subtle `1.025x` lift scale on
- *   medium cards/rows while skipping tiny (`< 20dp`) or full-window (`> 640x480dp`) backdrops.
+ * - Applies grouped tactile `1.06x` gaze scale on compact buttons/chips/pills while keeping
+ *   single-layer rounded highlight (`1.0x`) on larger poster cards and multi-line captions, and
+ *   skipping tiny (`< 20dp`) or full-window (`> 640x480dp`) backdrops.
  */
 internal fun resolveSpatialHoverSpec(
     widthDp: Float,
@@ -48,16 +49,17 @@ internal fun resolveSpatialHoverSpec(
     cornerRadiiDp: FloatArray?,
     maxCornerRadiusDp: Float,
     backgroundArgb: Int,
+    borderMaxWidthDp: Float = 0f,
 ): SpatialHoverSpec? {
     if (widthDp < 20f || heightDp < 20f) return null
     if (widthDp > 640f && heightDp > 480f) return null
 
     val sanitized = sanitizeCornerRadiiDp(cornerRadiiDp, widthDp, heightDp)
+    val bgAlpha = (backgroundArgb ushr 24) and 0xFF
+    val hasSolidOpaqueFill = bgAlpha >= 0xD0
     val resolvedRadii = if (sanitized != null && maxCornerRadiusDp > 0f) {
         sanitized
     } else {
-        val bgAlpha = (backgroundArgb ushr 24) and 0xFF
-        val hasSolidOpaqueFill = bgAlpha >= 0xD0
         if (!hasSolidOpaqueFill) {
             val aspect = widthDp / heightDp.coerceAtLeast(1f)
             val fallback = if (widthDp <= 64f && heightDp <= 64f && aspect in 0.67f..1.5f) {
@@ -71,33 +73,52 @@ internal fun resolveSpatialHoverSpec(
         }
     }
 
-    val isCompactControl = heightDp <= 72f && widthDp <= 320f
-    val scale = if (isCompactControl) 1.06f else 1.025f
+    // Apply tactile 1.06x compositor hover scale on compact buttons/pills/chips/icon-buttons,
+    // while keeping single-layer `.clip(shape).spatialHoverEffect()` (`hoverScale = 1f`) on large
+    // poster cards and wide multi-line transparent text captions inside scrolling waterfall grids.
+    val hasButtonChrome = bgAlpha >= 0x18 || borderMaxWidthDp > 0f
+    val isCompactButton = (widthDp <= 72f && heightDp <= 72f) ||
+        (heightDp <= 48f && widthDp <= 240f) ||
+        (hasButtonChrome && heightDp <= 72f && widthDp <= 340f)
+    val scale = if (isCompactButton) 1.06f else 1f
     return SpatialHoverSpec(radiiDp = resolvedRadii, hoverScale = scale)
 }
 
 /**
- * Applies PICO OS 6 out-of-process gaze scale + rounded highlight without clipping the scaled edges:
- * 1. Outer layer scales the entire control smoothly in the system compositor (`1.06x` / `1.025x`);
- * 2. Middle layer clips both the control background and the inner highlight layer to [shape];
- * 3. Inner layer renders PICO's native `SpatialHoverStyle.Highlight` strictly inside [shape].
+ * Applies PICO OS 6 out-of-process rounded gaze highlight (and optional compositor scale) strictly
+ * following PICO Spatial UI Design (`ButtonKt` / `ChipsKt` / `TabBarKt`):
+ * - When [hoverScale] `<= 1.001f` (cards, list items, multi-line captions): uses the single-layer
+ *   `.clip(shape).spatialHoverEffect()` pattern so one spatial collider renders a cleanly clipped
+ *   rounded highlight with zero nested collision layers.
+ * - When [hoverScale] `> 1.001f` (compact buttons, pills, chips, icon controls): binds the outer
+ *   compositor `scale` layer and the inner `.clip(shape).spatialHoverEffect()` highlight layer into
+ *   a single bidirectional `.spatialHoverEffectGroup()` so both scale and rounded highlight fire
+ *   together on gaze without the outer collider masking the inner highlight.
  */
 internal fun Modifier.picoRoundedHoverEffect(
     shape: RoundedCornerShape,
     hoverScale: Float = 1.06f,
-): Modifier = this
-    .spatialHoverEffect { ctx ->
-        val active = ctx.isActive
-        animation(
-            tween(
-                durationMillis = if (active) 150 else 130,
-            )
-        ) {
-            scale(scale = if (active) hoverScale else 1f)
-        }
+): Modifier {
+    if (hoverScale <= 1.001f) {
+        return this
+            .clip(shape)
+            .spatialHoverEffect()
     }
-    .clip(shape)
-    .spatialHoverEffect(SpatialHoverStyle.Highlight)
+    return this
+        .spatialHoverEffectGroup()
+        .spatialHoverEffect { ctx ->
+            val active = ctx.isActive
+            animation(
+                tween(
+                    durationMillis = if (active) 150 else 130,
+                )
+            ) {
+                scale(scale = if (active) hoverScale else 1f)
+            }
+        }
+        .clip(shape)
+        .spatialHoverEffect()
+}
 
 /**
  * PICO OS 6.3+ implementation of [SpatialDecorator].
@@ -181,12 +202,14 @@ object PicoSpatialDecorator : SpatialDecorator {
     ): Modifier {
         val f = node.frame
         val bg = if (node.animated.has(7)) node.animated.fillArgb else (node.style?.backgroundArgb ?: 0)
+        val borderW = node.style?.borderWidthsDp?.maxOrNull() ?: 0f
         val spec = resolveSpatialHoverSpec(
             widthDp = f.widthDp,
             heightDp = f.heightDp,
             cornerRadiiDp = cornerRadiiDp,
             maxCornerRadiusDp = maxCornerRadiusDp,
             backgroundArgb = bg,
+            borderMaxWidthDp = borderW,
         ) ?: return modifier
         return modifier.picoRoundedHoverEffect(
             shape = spec.shape,

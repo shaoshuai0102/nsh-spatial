@@ -37,17 +37,43 @@ class PicoSpatialHoverPolicyTest {
     }
 
     @Test
-    fun `video poster card preserves 8dp corner radius with subtle 1_025x spatial card scale`() {
-        val spec = resolveSpatialHoverSpec(
+    fun `video poster card and multi-line caption use single-layer rounded highlight without multi-collider scale`() {
+        val poster = resolveSpatialHoverSpec(
             widthDp = 280f,
             heightDp = 188f,
             cornerRadiiDp = floatArrayOf(8f, 8f, 8f, 8f),
             maxCornerRadiusDp = 8f,
             backgroundArgb = 0xFF141720.toInt(),
         )
-        assertNotNull(spec)
-        assertEquals(1.025f, spec!!.hoverScale, 0.0001f)
-        assertEquals(8f, spec.radiiDp[0], 0.001f)
+        assertNotNull(poster)
+        assertEquals(1f, poster!!.hoverScale, 0.0001f)
+        assertEquals(8f, poster.radiiDp[0], 0.001f)
+
+        val caption = resolveSpatialHoverSpec(
+            widthDp = 272f,
+            heightDp = 54f,
+            cornerRadiiDp = floatArrayOf(6f, 6f, 6f, 6f),
+            maxCornerRadiusDp = 6f,
+            backgroundArgb = 0x00000000,
+        )
+        assertNotNull(caption)
+        assertEquals(1f, caption!!.hoverScale, 0.0001f)
+        assertEquals(6f, caption.radiiDp[0], 0.001f)
+    }
+
+    @Test
+    fun `bordered compact chip receives 1_06x grouped hover scale`() {
+        val chip = resolveSpatialHoverSpec(
+            widthDp = 96f,
+            heightDp = 28f,
+            cornerRadiiDp = floatArrayOf(9999f, 9999f, 9999f, 9999f),
+            maxCornerRadiusDp = 9999f,
+            backgroundArgb = 0x00000000,
+            borderMaxWidthDp = 1f,
+        )
+        assertNotNull(chip)
+        assertEquals(1.06f, chip!!.hoverScale, 0.0001f)
+        assertEquals(14f, chip.radiiDp[0], 0.001f)
     }
 
     @Test
