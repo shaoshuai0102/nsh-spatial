@@ -26,17 +26,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.pico.spatial.core.ecs.CollisionComponent
 import com.pico.spatial.core.ecs.Entity
+import com.pico.spatial.core.ecs.InteractableComponent
 import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.VideoComponent
 import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.MaterialCullingMode
+import com.pico.spatial.core.ecs.resource.PhysicsMaterialResource
+import com.pico.spatial.core.ecs.resource.ShapeResource
 import com.pico.spatial.core.ecs.resource.SurfaceRenderTexture
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.ecs.resource.VideoMaterial
@@ -50,6 +57,8 @@ import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.content.SpatialView
 import com.pico.spatial.ui.foundation.content.attachmentPanelComponent
 import com.pico.spatial.ui.foundation.content.panelSize
+import com.pico.spatial.ui.foundation.gesture.TargetEntity
+import com.pico.spatial.ui.foundation.gesture.detectDragGestures
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.platform.LocalSpatialContainerRecenterManager
 import com.pico.spatial.ui.platform.SpatialContainerRecenterListener
@@ -95,10 +104,30 @@ private fun dimensionModeFor(mode: SpatialProjectionMode): VideoDimensionMode = 
     SpatialProjectionMode.VR_360_MONO -> VideoDimensionMode.MONO
 }
 
-private fun buildStageVideoComponent(
+private data class StageVideoBundle(
+    val videoComponent: VideoComponent,
+    val collisionComponent: CollisionComponent?,
+)
+
+private fun attachStageVideoBundle(
+    entity: Entity,
     ctrl: PicoStageVideoController,
     surfaceHolder: SurfaceRenderTexture,
-): VideoComponent {
+) {
+    val bundle = buildStageVideoBundle(ctrl, surfaceHolder)
+    entity.components[VideoComponent::class.java] = bundle.videoComponent
+    if (!entity.components.has(InteractableComponent::class.java)) {
+        runCatching { entity.components.set(InteractableComponent()) }
+    }
+    bundle.collisionComponent?.let { collider ->
+        runCatching { entity.components.set(collider) }
+    }
+}
+
+private fun buildStageVideoBundle(
+    ctrl: PicoStageVideoController,
+    surfaceHolder: SurfaceRenderTexture,
+): StageVideoBundle {
     val mode = ctrl.projectionMode
     val mesh = when (mode) {
         SpatialProjectionMode.VR_180_SBS,
@@ -134,6 +163,15 @@ private fun buildStageVideoComponent(
         }
     }
 
+    val collision = runCatching {
+        CollisionComponent(
+            collisionShape = listOf(ShapeResource.createStaticMesh(mesh)),
+            physicsMaterial = PhysicsMaterialResource(),
+        )
+    }.onFailure { e ->
+        Log.w(STAGE_TAG, "Stage video static-mesh collider skipped: ${e.message}")
+    }.getOrNull()
+
     val dimMode = dimensionModeFor(mode)
     val videoMaterial = VideoMaterial(
         BlendingMode.OPAQUE,
@@ -144,9 +182,10 @@ private fun buildStageVideoComponent(
     if (surfaceHolder.valid) {
         videoMaterial.bindSurfaceRenderTexture(surfaceHolder)
     }
-    return VideoComponent(mesh, videoMaterial).apply {
+    val vc = VideoComponent(mesh, videoMaterial).apply {
         applyLiveOpticsToComponent(this, mode, ctrl.forceMono2D, ctrl.stereoDisparity)
     }
+    return StageVideoBundle(videoComponent = vc, collisionComponent = collision)
 }
 
 private fun applyLiveOpticsToComponent(
@@ -245,6 +284,9 @@ internal fun ImmersiveVideoStageScene(runtime: PicoSpatialRuntime) {
         recenterGen = recenterGen,
     )
 
+    val stageContext = LocalContext.current
+    val stageDensity = LocalDensity.current.density
+
     // Fixed generous transparent canvas so expanding/collapsing the optics drawer never recreates
     // the ECS AttachmentPanel or causes visual jumps; the main bar stays anchored at the bottom.
     val hudAttachment = attachmentPanelComponent(size = panelSize(920.dp, 540.dp)) {
@@ -255,13 +297,38 @@ internal fun ImmersiveVideoStageScene(runtime: PicoSpatialRuntime) {
     }
 
     SpatialView(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(videoEntity, stageDensity) {
+                var totalDxDp = 0f
+                var totalDyDp = 0f
+                detectDragGestures(
+                    onDragStart = {
+                        totalDxDp = 0f
+                        totalDyDp = 0f
+                        ctrl.beginScreenSeekDrag()
+                    },
+                    onDragEnd = {
+                        ctrl.endScreenSeekDrag(cancelled = false)
+                    },
+                    onDragCancel = {
+                        ctrl.endScreenSeekDrag(cancelled = true)
+                    },
+                    context = stageContext,
+                    targetedToEntity = TargetEntity.hit(videoEntity),
+                ) { change, dragAmount ->
+                    change.consume()
+                    val safeDensity = stageDensity.coerceAtLeast(1f)
+                    totalDxDp += dragAmount.x / safeDensity
+                    totalDyDp += dragAmount.y / safeDensity
+                    ctrl.updateScreenSeekDrag(totalDxDp, totalDyDp)
+                }
+            },
         update = { _, _ ->
             // 1. Rebuild mesh only when geometry/mode changes (keeps SurfaceRenderTexture bound!)
             if (appliedMeshKey[0] != currentMeshKey) {
                 appliedMeshKey[0] = currentMeshKey
-                val vc = buildStageVideoComponent(ctrl, surfaceHolder)
-                videoEntity.components[VideoComponent::class.java] = vc
+                attachStageVideoBundle(videoEntity, ctrl, surfaceHolder)
                 appliedDisparity[0] = disparity
                 appliedMono[0] = forceMono
             } else if (appliedDisparity[0] != disparity || appliedMono[0] != forceMono) {
@@ -370,7 +437,7 @@ internal fun ImmersiveVideoStageScene(runtime: PicoSpatialRuntime) {
                 Log.w(STAGE_TAG, "Virtual theater dome initialization skipped: ${e.message}")
             }
 
-            // Primary optical video entity
+            // Primary optical video entity (interactive for gaze-pinch horizontal seek drag)
             appliedMeshKey[0] = currentMeshKey
             appliedDisparity[0] = disparity
             appliedMono[0] = forceMono
@@ -379,7 +446,7 @@ internal fun ImmersiveVideoStageScene(runtime: PicoSpatialRuntime) {
                 setPosition(Vector3(0f, y, 0f))
                 setEulerAngles(EulerAngles(pitch = pitchDeg, yaw = 0f, roll = 0f))
             }
-            videoEntity.components[VideoComponent::class.java] = buildStageVideoComponent(ctrl, surfaceHolder)
+            attachStageVideoBundle(videoEntity, ctrl, surfaceHolder)
             content.addEntity(videoEntity)
 
             // Floating HUD panel entity
@@ -405,6 +472,12 @@ private fun StageFloatingHud(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Bottom,
     ) {
+        // Gaze-pinch screen drag seek preview pill (shown even when main transport HUD is hidden)
+        if (controller.isScreenSeeking && controller.durationMs > 0f) {
+            StageSeekPreviewBadge(controller = controller)
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
         // Stereo-comfortable subtitle cue (soft obsidian backdrop, zero harsh color blocks)
         if (controller.subtitleCue.isNotBlank()) {
             Box(
@@ -529,15 +602,16 @@ private fun StageFloatingHud(
 
             // Row 2: Progress Slider + Monospace Timecode (`mm:ss / mm:ss`)
             val duration = controller.durationMs.coerceAtLeast(1f)
-            val progress = (controller.positionMs / duration).coerceIn(0f, 1f)
+            val shownPositionMs = controller.displayedPositionMs
+            val progress = (shownPositionMs / duration).coerceIn(0f, 1f)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = formatTimecode(controller.positionMs.toLong()),
-                    color = Color(0xFFE5E9F0),
+                    text = formatTimecode(shownPositionMs.toLong()),
+                    color = if (controller.isScreenSeeking) StageGold else Color(0xFFE5E9F0),
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Medium,
@@ -597,6 +671,63 @@ private fun StageFloatingHud(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StageSeekPreviewBadge(controller: PicoStageVideoController) {
+    val badgeShape = RoundedCornerShape(18.dp)
+    val deltaMs = controller.screenSeekDeltaMs
+    val arrow = if (deltaMs < 0L) "«" else "»"
+    val previewMs = controller.screenSeekPreviewMs.coerceAtLeast(0f)
+    val duration = controller.durationMs.coerceAtLeast(1f)
+    val fraction = (previewMs / duration).coerceIn(0f, 1f)
+
+    Column(
+        modifier = Modifier
+            .width(340.dp)
+            .clip(badgeShape)
+            .background(Color(0xEE0B0E15))
+            .border(1.dp, Color(0x66E5A00D), badgeShape)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "$arrow ${formatTimecode(previewMs.toLong())} / ${formatTimecode(duration.toLong())}",
+                color = Color(0xFFF6F7FA),
+                fontSize = 17.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = formatSignedSeekDelta(deltaMs),
+                color = StageGold,
+                fontSize = 15.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0x2EFFFFFF)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(StageGold),
+            )
         }
     }
 }

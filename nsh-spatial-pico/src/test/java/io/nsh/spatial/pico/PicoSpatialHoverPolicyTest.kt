@@ -96,5 +96,16 @@ class PicoSpatialHoverPolicyTest {
                 backgroundArgb = 0,
             )
         )
+        // Video player transparent gesture catcher (`nativeID = "nsh:hover:none"`) must NEVER tint the live video frame
+        assertNull(
+            resolveSpatialHoverSpec(
+                widthDp = 620f,
+                heightDp = 349f,
+                cornerRadiiDp = null,
+                maxCornerRadiusDp = 0f,
+                backgroundArgb = 0,
+                nativeId = "nsh:hover:none",
+            )
+        )
     }
 }

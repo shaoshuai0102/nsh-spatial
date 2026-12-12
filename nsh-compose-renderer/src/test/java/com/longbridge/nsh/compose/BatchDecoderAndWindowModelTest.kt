@@ -13,10 +13,15 @@ import com.longbridge.nsh.compose.protocol.DecodedViewProps
 import com.longbridge.nsh.compose.protocol.MountOpcodes
 import com.longbridge.nsh.compose.protocol.NodeKinds
 import com.longbridge.nsh.compose.protocol.NshProtocolVersion
+import com.longbridge.nsh.compose.render.AncestorScrollAxes
 import com.longbridge.nsh.compose.render.ChildOutsetDp
+import com.longbridge.nsh.compose.render.TouchDragAxis
 import com.longbridge.nsh.compose.render.TouchOwnershipRegistry
 import com.longbridge.nsh.compose.render.computeUnclippedChildOutsetDp
+import com.longbridge.nsh.compose.render.resolveAncestorScrollAxes
+import com.longbridge.nsh.compose.render.resolveLockedTouchAxis
 import com.longbridge.nsh.compose.render.sanitizeCornerRadiiDp
+import com.longbridge.nsh.compose.render.shouldConsumeClaimedTouch
 import com.longbridge.nsh.compose.tree.NodeFrame
 import com.longbridge.nsh.compose.tree.NodeState
 import com.longbridge.nsh.compose.tree.NodeTree
@@ -377,6 +382,55 @@ class BatchDecoderAndWindowModelTest {
         node.eventsLow = 0L
         node.trackedStates = 2 // STATE_HOVERED
         assertTrue(node.wantsHover)
+    }
+
+    @Test
+    fun `horizontal seek drag inside vertical detail scroll consumes moves while card grids preserve dual-axis parent scrolling`() {
+        val nodes = HashMap<Int, NodeState>()
+        // Case 1: Detail secondary window -> vertical SCROLL (10) -> inline PlayerGestureSurface (11)
+        val detailScroll = NodeState(10, NodeKinds.SCROLL).apply {
+            scrollHorizontal = false
+        }
+        val playerGesture = NodeState(11, NodeKinds.VIEW).apply {
+            parentId = 10
+        }
+        nodes[10] = detailScroll
+        nodes[11] = playerGesture
+
+        val detailAxes = resolveAncestorScrollAxes(nodes, 11)
+        assertEquals(AncestorScrollAxes(horizontal = false, vertical = true), detailAxes)
+        assertEquals(TouchDragAxis.NONE, resolveLockedTouchAxis(4f, 3f))
+        assertEquals(TouchDragAxis.HORIZONTAL, resolveLockedTouchAxis(18f, 6f))
+        assertEquals(TouchDragAxis.VERTICAL, resolveLockedTouchAxis(5f, 18f))
+
+        // Horizontal gaze-pinch drag on inline player MUST consume so vertical detail scroll cannot steal it
+        assertTrue(shouldConsumeClaimedTouch(TouchDragAxis.HORIZONTAL, detailAxes))
+        // Vertical gaze-pinch drag on inline player MUST NOT consume so vertical detail scroll works smoothly
+        assertFalse(shouldConsumeClaimedTouch(TouchDragAxis.VERTICAL, detailAxes))
+
+        // Case 2: Library card inside HorizontalPagerScroll (20) -> vertical WaterfallList (21) -> CardPreview (22)
+        val pagerScroll = NodeState(20, NodeKinds.SCROLL).apply { scrollHorizontal = true }
+        val waterfallScroll = NodeState(21, NodeKinds.SCROLL).apply {
+            parentId = 20
+            scrollHorizontal = false
+        }
+        val cardPreview = NodeState(22, NodeKinds.VIEW).apply { parentId = 21 }
+        nodes[20] = pagerScroll
+        nodes[21] = waterfallScroll
+        nodes[22] = cardPreview
+
+        val cardAxes = resolveAncestorScrollAxes(nodes, 22)
+        assertEquals(AncestorScrollAxes(horizontal = true, vertical = true), cardAxes)
+        assertFalse(shouldConsumeClaimedTouch(TouchDragAxis.HORIZONTAL, cardAxes))
+        assertFalse(shouldConsumeClaimedTouch(TouchDragAxis.VERTICAL, cardAxes))
+
+        // Case 3: Recommendation full-window player with zero scroll ancestors claims both horizontal seek & vertical page swipe
+        val recPlayer = NodeState(30, NodeKinds.VIEW)
+        nodes[30] = recPlayer
+        val recAxes = resolveAncestorScrollAxes(nodes, 30)
+        assertEquals(AncestorScrollAxes(horizontal = false, vertical = false), recAxes)
+        assertTrue(shouldConsumeClaimedTouch(TouchDragAxis.HORIZONTAL, recAxes))
+        assertTrue(shouldConsumeClaimedTouch(TouchDragAxis.VERTICAL, recAxes))
     }
 
     private fun testStyle(id: Int, clipOverflow: Boolean, backgroundArgb: Int): DecodedStyle = DecodedStyle(

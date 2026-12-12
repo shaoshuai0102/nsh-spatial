@@ -50,7 +50,9 @@ internal fun resolveSpatialHoverSpec(
     maxCornerRadiusDp: Float,
     backgroundArgb: Int,
     borderMaxWidthDp: Float = 0f,
+    nativeId: String? = null,
 ): SpatialHoverSpec? {
+    if (nativeId == PicoSpatialDecorator.HOVER_NONE_ID) return null
     if (widthDp < 20f || heightDp < 20f) return null
     if (widthDp > 640f && heightDp > 480f) return null
 
@@ -137,6 +139,7 @@ object PicoSpatialDecorator : SpatialDecorator {
 
     private const val Z_PREFIX = "nsh:z:"
     private const val GLASS_PREFIX = "nsh:glass:"
+    internal const val HOVER_NONE_ID = "nsh:hover:none"
 
     @Composable
     override fun decorateNode(
@@ -210,6 +213,7 @@ object PicoSpatialDecorator : SpatialDecorator {
             maxCornerRadiusDp = maxCornerRadiusDp,
             backgroundArgb = bg,
             borderMaxWidthDp = borderW,
+            nativeId = node.nativeId,
         ) ?: return modifier
         return modifier.picoRoundedHoverEffect(
             shape = spec.shape,

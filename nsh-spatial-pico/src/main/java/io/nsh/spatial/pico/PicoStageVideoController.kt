@@ -2,12 +2,18 @@ package io.nsh.spatial.pico
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.view.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToLong
 
 /**
  * Projection mode inside PICO OS 6 Full Space (`Stage`).
@@ -55,6 +61,69 @@ data class StageHudAction(
     val active: Boolean = false,
 )
 
+internal enum class StageScreenDragIntent {
+    PENDING,
+    SEEK,
+    IGNORE,
+}
+
+internal const val STAGE_SEEK_TOUCH_SLOP_DP = 8f
+internal const val STAGE_SEEK_GESTURE_SPAN_DP = 440f
+internal const val STAGE_PENDING_SEEK_GUARD_MS = 900L
+internal const val STAGE_PENDING_SEEK_SETTLE_TOLERANCE_MS = 1_500f
+
+/**
+ * Duration-adaptive horizontal seek window matching NASSAV Android Phone `touchSeekWindowMs`:
+ * - `< 10 min`: 60s full-span sweep
+ * - `10..30 min`: 3 min sweep
+ * - `30..120 min`: 6 min sweep
+ * - `>= 120 min`: 10 min sweep
+ */
+internal fun stageTouchSeekWindowMs(durationMs: Float): Float {
+    if (!durationMs.isFinite() || durationMs <= 0f) return 180_000f
+    if (durationMs < 600_000f) return 60_000f
+    if (durationMs < 1_800_000f) return 180_000f
+    if (durationMs < 7_200_000f) return 360_000f
+    return 600_000f
+}
+
+internal fun stageDragAfterSlop(
+    horizontalDp: Float,
+    verticalDp: Float,
+    slopDp: Float = STAGE_SEEK_TOUCH_SLOP_DP,
+): Pair<Float, Float> {
+    val distance = hypot(horizontalDp, verticalDp)
+    val scale = if (distance > slopDp) (distance - slopDp) / distance else 0f
+    return (horizontalDp * scale) to (verticalDp * scale)
+}
+
+internal fun computeStageSeekTargetMs(
+    startPositionMs: Float,
+    residualHorizontalDp: Float,
+    durationMs: Float,
+    spanDp: Float = STAGE_SEEK_GESTURE_SPAN_DP,
+): Float {
+    if (!residualHorizontalDp.isFinite() || !spanDp.isFinite() || spanDp <= 0f) {
+        return startPositionMs.coerceAtLeast(0f)
+    }
+    val deltaMs = (residualHorizontalDp / spanDp) * stageTouchSeekWindowMs(durationMs)
+    val rawTarget = (startPositionMs + deltaMs).coerceAtLeast(0f)
+    return if (durationMs > 0f) rawTarget.coerceAtMost(durationMs) else rawTarget
+}
+
+internal fun formatSignedSeekDelta(deltaMs: Long): String {
+    val sign = if (deltaMs < 0L) "−" else "+"
+    val totalSec = abs(deltaMs) / 1000L
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hrs > 0L) {
+        String.format(Locale.US, "%s%d:%02d:%02d", sign, hrs, mins, secs)
+    } else {
+        String.format(Locale.US, "%s%02d:%02d", sign, mins, secs)
+    }
+}
+
 /**
  * Observable controller bridging an external media engine (such as NASSAV's `Media3 ExoPlayer` +
  * 1GiB `MediaCacheStore`) to PICO Spatial SDK's Full Space `Stage` (`VideoComponent` +
@@ -65,9 +134,12 @@ data class StageHudAction(
  * - Instant 3D ↔ monoscopic 2D comfort toggle (`DisplayMode.STEREO` / `DisplayMode.MONO`)
  * - Real-time screen distance, IMAX scale, curvature, vertical elevation, and reclining/lying pitch
  * - Virtual theater ambient dimming dome + subtle horizon floor reference
+ * - Gaze-pinch horizontal screen drag seek (matching Android Phone horizontal swipe seek ergonomics)
  * - Automatic persistence of optical ergonomics across sessions via [SharedPreferences]
  */
-class PicoStageVideoController {
+class PicoStageVideoController(
+    private val uptimeClockMs: () -> Long = { SystemClock.uptimeMillis() },
+) {
 
     interface SurfaceBinder {
         /** Attaches the PICO `SurfaceRenderTexture`'s Android [Surface] to the active `ExoPlayer`. */
@@ -178,6 +250,30 @@ class PicoStageVideoController {
     var opticsDrawerOpen by mutableStateOf(false)
     var customActions by mutableStateOf<List<StageHudAction>>(emptyList())
         internal set
+
+    // ---- Gaze-Pinch Horizontal Screen Drag Seek State ----
+
+    /** True while the user is actively dragging horizontally across the Stage video mesh to scrub. */
+    var isScreenSeeking by mutableStateOf(false)
+        private set
+
+    /** Live preview target timestamp in milliseconds during an active horizontal screen drag. */
+    var screenSeekPreviewMs by mutableFloatStateOf(0f)
+        private set
+
+    /** Signed offset in milliseconds relative to the position where the screen drag started. */
+    var screenSeekDeltaMs by mutableLongStateOf(0L)
+        private set
+
+    /** Effective playback position to render on the Stage HUD timeline (live preview while dragging). */
+    val displayedPositionMs: Float
+        get() = if (isScreenSeeking) screenSeekPreviewMs else positionMs
+
+    private var screenDragActive = false
+    private var screenDragIntent = StageScreenDragIntent.PENDING
+    private var screenDragStartMs = 0f
+    private var pendingSeekTargetMs = Float.NaN
+    private var pendingSeekDeadlineMs = 0L
 
     var surfaceBinder: SurfaceBinder? = null
     var onStageLifecycleChanged: ((active: Boolean) -> Unit)? = null
@@ -299,8 +395,98 @@ class PicoStageVideoController {
         isStageActive = active
         if (!active) {
             opticsDrawerOpen = false
+            resetScreenSeekState()
+            clearPendingSeekGuard()
         }
         onStageLifecycleChanged?.invoke(active)
+    }
+
+    /** Starts a gaze-pinch / ray drag session targeting the 3D Stage video screen or VR hemisphere. */
+    fun beginScreenSeekDrag() {
+        if (durationMs <= 0f) {
+            resetScreenSeekState()
+            return
+        }
+        screenDragActive = true
+        screenDragIntent = StageScreenDragIntent.PENDING
+        screenDragStartMs = displayedPositionMs.coerceIn(0f, durationMs)
+        screenSeekPreviewMs = screenDragStartMs
+        screenSeekDeltaMs = 0L
+        isScreenSeeking = false
+    }
+
+    /**
+     * Updates an active screen drag with cumulative displacement `(totalDxDp, totalDyDp)` in `dp`.
+     * Locks immediately to `SEEK` (horizontal dominant) or `IGNORE` (vertical dominant) once total
+     * displacement exceeds the 8dp touch slop, matching Android Phone swipe-seek arbitration.
+     */
+    fun updateScreenSeekDrag(
+        totalDxDp: Float,
+        totalDyDp: Float,
+        spanDp: Float = STAGE_SEEK_GESTURE_SPAN_DP,
+    ): Boolean {
+        if (!screenDragActive || durationMs <= 0f) return false
+        val (residualX, residualY) = stageDragAfterSlop(totalDxDp, totalDyDp)
+        if (screenDragIntent == StageScreenDragIntent.PENDING) {
+            val absX = abs(residualX)
+            val absY = abs(residualY)
+            if (absX == 0f && absY == 0f) return false
+            screenDragIntent = if (absX > absY) {
+                StageScreenDragIntent.SEEK
+            } else {
+                StageScreenDragIntent.IGNORE
+            }
+        }
+        if (screenDragIntent != StageScreenDragIntent.SEEK) return false
+
+        val target = computeStageSeekTargetMs(
+            startPositionMs = screenDragStartMs,
+            residualHorizontalDp = residualX,
+            durationMs = durationMs,
+            spanDp = spanDp,
+        )
+        isScreenSeeking = true
+        screenSeekPreviewMs = target
+        screenSeekDeltaMs = target.roundToLong() - screenDragStartMs.roundToLong()
+        return true
+    }
+
+    /**
+     * Finishes or cancels a screen drag. Matches Android Phone `PlayerGestureController` semantics:
+     * once horizontal `SEEK` is locked, even a system `ACTION_CANCEL` (e.g., hand drifting near the
+     * edge of headset tracking FOV) commits the user's previewed timestamp rather than discarding it.
+     */
+    fun endScreenSeekDrag(cancelled: Boolean = false) {
+        val shouldCommit = screenDragActive &&
+            isScreenSeeking &&
+            screenDragIntent == StageScreenDragIntent.SEEK &&
+            durationMs > 0f
+        val targetLong = screenSeekPreviewMs.roundToLong()
+        val startLong = screenDragStartMs.roundToLong()
+        resetScreenSeekState()
+        if (shouldCommit) {
+            val clamped = targetLong.coerceIn(0L, durationMs.roundToLong())
+            positionMs = clamped.toFloat()
+            if (clamped != startLong) {
+                pendingSeekTargetMs = clamped.toFloat()
+                pendingSeekDeadlineMs = uptimeClockMs() + STAGE_PENDING_SEEK_GUARD_MS
+                onHudEvent?.invoke("seekMs", clamped)
+            }
+        } else if (cancelled) {
+            clearPendingSeekGuard()
+        }
+    }
+
+    private fun resetScreenSeekState() {
+        screenDragActive = false
+        screenDragIntent = StageScreenDragIntent.PENDING
+        isScreenSeeking = false
+        screenSeekDeltaMs = 0L
+    }
+
+    private fun clearPendingSeekGuard() {
+        pendingSeekTargetMs = Float.NaN
+        pendingSeekDeadlineMs = 0L
     }
 
     fun updateFromProps(props: Map<*, *>) {
@@ -310,8 +496,28 @@ class PicoStageVideoController {
         (props["title"] as? String)?.let { title = it }
         (props["subtitle"] as? String)?.let { subtitleCue = it }
         (props["playing"] as? Boolean)?.let { isPlaying = it }
-        (props["positionMs"] as? Number)?.let { positionMs = it.toFloat() }
-        (props["durationMs"] as? Number)?.let { durationMs = it.toFloat() }
+        (props["durationMs"] as? Number)?.let { nextDuration ->
+            val d = nextDuration.toFloat()
+            if (d != durationMs && d <= 0f) {
+                clearPendingSeekGuard()
+            }
+            durationMs = d
+        }
+        (props["positionMs"] as? Number)?.let { rawPos ->
+            val incoming = rawPos.toFloat()
+            val guardTarget = pendingSeekTargetMs
+            if (!guardTarget.isNaN()) {
+                val now = uptimeClockMs()
+                if (now >= pendingSeekDeadlineMs || abs(incoming - guardTarget) <= STAGE_PENDING_SEEK_SETTLE_TOLERANCE_MS) {
+                    clearPendingSeekGuard()
+                    positionMs = incoming
+                } else {
+                    positionMs = guardTarget
+                }
+            } else {
+                positionMs = incoming
+            }
+        }
         (props["immersion"] as? Number)?.let { immersionPercent = it.toInt().coerceIn(0, 100) }
         (props["aspectRatio"] as? Number)?.toFloat()?.takeIf { it > 0.2f && it < 5f }?.let { aspectRatio = it }
     }

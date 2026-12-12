@@ -81,9 +81,92 @@ import com.longbridge.nsh.compose.window.WindowRole
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+/**
+ * Scrollable ancestor capabilities above a given NSH node (`NodeKinds.SCROLL` with `scrollEnabled != false`).
+ */
+data class AncestorScrollAxes(
+    val horizontal: Boolean = false,
+    val vertical: Boolean = false,
+)
+
+enum class TouchDragAxis {
+    NONE,
+    HORIZONTAL,
+    VERTICAL,
+}
+
+private class PointerTapTracker {
+    var hasPoint: Boolean = false
+    var localXDp: Float = 0f
+    var localYDp: Float = 0f
+    var pageXDp: Float = 0f
+    var pageYDp: Float = 0f
+    var downXPx: Float = 0f
+    var downYPx: Float = 0f
+    var draggedBeyondSlop: Boolean = false
+}
+
+/**
+ * Walks ancestor chain of [startNodeId] to detect active horizontal and vertical `SCROLL` containers.
+ */
+fun resolveAncestorScrollAxes(
+    nodes: Map<Int, NodeState>,
+    startNodeId: Int,
+): AncestorScrollAxes {
+    var currentId = nodes[startNodeId]?.parentId ?: -1
+    var hasHorizontal = false
+    var hasVertical = false
+    var depth = 0
+    while (currentId > 0 && depth < 128 && (!hasHorizontal || !hasVertical)) {
+        val ancestor = nodes[currentId] ?: break
+        if (ancestor.kind == NodeKinds.SCROLL && (ancestor.scrollBehavior?.scrollEnabled != false)) {
+            if (ancestor.scrollHorizontal) {
+                hasHorizontal = true
+            } else {
+                hasVertical = true
+            }
+        }
+        currentId = ancestor.parentId
+        depth++
+    }
+    return AncestorScrollAxes(horizontal = hasHorizontal, vertical = hasVertical)
+}
+
+/**
+ * Locks a single-pointer drag axis once total displacement exceeds [slopDp] (8dp default, aligned
+ * with NSH shared gesture arbitration).
+ */
+fun resolveLockedTouchAxis(
+    dxDp: Float,
+    dyDp: Float,
+    slopDp: Float = 8f,
+): TouchDragAxis {
+    val absX = abs(dxDp)
+    val absY = abs(dyDp)
+    if (hypot(absX, absY) <= slopDp) return TouchDragAxis.NONE
+    return if (absX > absY) TouchDragAxis.HORIZONTAL else TouchDragAxis.VERTICAL
+}
+
+/**
+ * Determines whether a `wantsTouch` node should consume pointer moves on [lockedAxis] so outer
+ * orthogonal Compose scroll modifiers (such as a Detail `<Scroll>` wrapping an inline video player
+ * or scrubber) cannot steal an in-flight horizontal seek drag, while still letting scrollable card
+ * grids hand off both axes to their parent `WaterfallList` / `HorizontalPagerScroll`.
+ */
+fun shouldConsumeClaimedTouch(
+    lockedAxis: TouchDragAxis,
+    ancestorScrollAxes: AncestorScrollAxes,
+): Boolean = when (lockedAxis) {
+    TouchDragAxis.HORIZONTAL -> !ancestorScrollAxes.horizontal
+    TouchDragAxis.VERTICAL -> !ancestorScrollAxes.vertical
+    TouchDragAxis.NONE -> false
+}
 
 /**
  * Extra hit-test envelope around a transparent, non-clipping structural `VIEW` (such as NSH
@@ -303,6 +386,7 @@ fun ComposeNodeSubtree(
     val interactionSource = remember(node.id) { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     var isHovered by remember(node.id) { mutableStateOf(false) }
+    val tapTracker = remember(node.id) { PointerTapTracker() }
 
     LaunchedEffect(node.id, isPressed, isHovered) {
         // STATE_PRESSED = 1, STATE_HOVERED = 2
@@ -316,10 +400,14 @@ fun ComposeNodeSubtree(
     LaunchedEffect(node.id, isPressed) {
         val pressInBit = 1L shl SpatialJniBridge.EVENT_PRESS_IN
         val pressOutBit = 1L shl SpatialJniBridge.EVENT_PRESS_OUT
+        val lx = if (tapTracker.hasPoint) tapTracker.localXDp else frame.widthDp * 0.5f
+        val ly = if (tapTracker.hasPoint) tapTracker.localYDp else frame.heightDp * 0.5f
+        val px = if (tapTracker.hasPoint) tapTracker.pageXDp else frame.xDp + lx
+        val py = if (tapTracker.hasPoint) tapTracker.pageYDp else frame.yDp + ly
         if (isPressed && (node.eventsLow and pressInBit) != 0L) {
-            SpatialJniBridge.dispatchPress(session.nshView, node.id, SpatialJniBridge.EVENT_PRESS_IN, 0f, 0f, 0f, 0f)
+            SpatialJniBridge.dispatchPress(session.nshView, node.id, SpatialJniBridge.EVENT_PRESS_IN, lx, ly, px, py)
         } else if (!isPressed && (node.eventsLow and pressOutBit) != 0L) {
-            SpatialJniBridge.dispatchPress(session.nshView, node.id, SpatialJniBridge.EVENT_PRESS_OUT, 0f, 0f, 0f, 0f)
+            SpatialJniBridge.dispatchPress(session.nshView, node.id, SpatialJniBridge.EVENT_PRESS_OUT, lx, ly, px, py)
         }
     }
 
@@ -503,22 +591,24 @@ fun ComposeNodeSubtree(
     }
 
     // Raw touch event forwarding (`Native.TOUCH = 39`, used by progress scrubbers, drag sheets,
-    // card preview hold gestures, and pager touch capture).
+    // player gesture surfaces, card preview hold gestures, and pager touch capture).
     // Coordinated via `session.touchOwnership` so only the deepest `wantsTouch` node dispatches a
     // single `Native.touch` stream per pointer (bubbling/capturing along `ancestorPath` in Rust) and
     // any coroutine cancellation or virtualized unmount always emits `phase = 3 (CANCEL)`.
-    if (node.wantsTouch && selfAcceptsPointer) {
+    if ((node.wantsTouch || node.isInteractive) && selfAcceptsPointer) {
         var layoutCoords by remember(node.id) { mutableStateOf<LayoutCoordinates?>(null) }
         val densityVal = density.density
-        DisposableEffect(node.id) {
-            onDispose {
-                val leaked = session.touchOwnership.releaseAllForNode(node.id)
-                val now = SystemClock.uptimeMillis()
-                for (pid in leaked) {
-                    SpatialJniBridge.dispatchSingleTouch(
-                        session.nshView, 3, pid, node.id, null,
-                        0f, 0f, 0f, 0f, now,
-                    )
+        if (node.wantsTouch) {
+            DisposableEffect(node.id) {
+                onDispose {
+                    val leaked = session.touchOwnership.releaseAllForNode(node.id)
+                    val now = SystemClock.uptimeMillis()
+                    for (pid in leaked) {
+                        SpatialJniBridge.dispatchSingleTouch(
+                            session.nshView, 3, pid, node.id, null,
+                            0f, 0f, 0f, 0f, now,
+                        )
+                    }
                 }
             }
         }
@@ -526,9 +616,12 @@ fun ComposeNodeSubtree(
             .onGloballyPositioned { coords ->
                 layoutCoords = coords
             }
-            .pointerInput(node.id, densityVal) {
+            .pointerInput(node.id, node.wantsTouch, densityVal) {
                 try {
                     awaitPointerEventScope {
+                        var lockedAxis = TouchDragAxis.NONE
+                        var consumingStream = false
+                        var ancestorAxes = AncestorScrollAxes()
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Main)
                             val change = event.changes.firstOrNull() ?: continue
@@ -545,58 +638,101 @@ fun ComposeNodeSubtree(
                             val localYDp = localPos.y / densityVal
                             val pageXDp = rootPos.x / densityVal
                             val pageYDp = rootPos.y / densityVal
+                            tapTracker.hasPoint = true
+                            tapTracker.localXDp = localXDp
+                            tapTracker.localYDp = localYDp
+                            tapTracker.pageXDp = pageXDp
+                            tapTracker.pageYDp = pageYDp
+
                             val uptime = SystemClock.uptimeMillis()
                             when (event.type) {
                                 PointerEventType.Press -> {
-                                    val claimedId = session.touchOwnership.tryClaim(rawId, node.id)
-                                    if (claimedId > 0) {
-                                        val path = session.tree.ancestorPath(node.id)
-                                        SpatialJniBridge.dispatchSingleTouch(
-                                            session.nshView, 0, claimedId, node.id, path,
-                                            pageXDp, pageYDp, localXDp, localYDp, uptime,
-                                        )
-                                    }
-                                }
-                                PointerEventType.Move -> {
-                                    val ownedId = session.touchOwnership.ownedPointerId(rawId, node.id)
-                                    if (ownedId > 0) {
-                                        SpatialJniBridge.dispatchSingleTouch(
-                                            session.nshView, 1, ownedId, node.id, null,
-                                            pageXDp, pageYDp, localXDp, localYDp, uptime,
-                                        )
-                                    }
-                                }
-                                PointerEventType.Release -> {
-                                    val releasedId = session.touchOwnership.release(rawId, node.id)
-                                    if (releasedId > 0) {
-                                        SpatialJniBridge.dispatchSingleTouch(
-                                            session.nshView, 2, releasedId, node.id, null,
-                                            pageXDp, pageYDp, localXDp, localYDp, uptime,
-                                        )
-                                    }
-                                }
-                                else -> {
-                                    if (!change.pressed) {
-                                        val cancelledId = session.touchOwnership.release(rawId, node.id)
-                                        if (cancelledId > 0) {
+                                    tapTracker.downXPx = localPos.x
+                                    tapTracker.downYPx = localPos.y
+                                    tapTracker.draggedBeyondSlop = false
+                                    lockedAxis = TouchDragAxis.NONE
+                                    consumingStream = false
+                                    if (node.wantsTouch) {
+                                        ancestorAxes = resolveAncestorScrollAxes(session.tree.observableNodes, node.id)
+                                        val claimedId = session.touchOwnership.tryClaim(rawId, node.id)
+                                        if (claimedId > 0) {
+                                            val path = session.tree.ancestorPath(node.id)
                                             SpatialJniBridge.dispatchSingleTouch(
-                                                session.nshView, 3, cancelledId, node.id, null,
+                                                session.nshView, 0, claimedId, node.id, path,
                                                 pageXDp, pageYDp, localXDp, localYDp, uptime,
                                             )
                                         }
+                                    }
+                                }
+                                PointerEventType.Move -> {
+                                    val dxDp = (localPos.x - tapTracker.downXPx) / densityVal
+                                    val dyDp = (localPos.y - tapTracker.downYPx) / densityVal
+                                    if (!tapTracker.draggedBeyondSlop && hypot(dxDp, dyDp) > 8f) {
+                                        tapTracker.draggedBeyondSlop = true
+                                    }
+                                    if (node.wantsTouch) {
+                                        val ownedId = session.touchOwnership.ownedPointerId(rawId, node.id)
+                                        if (ownedId > 0) {
+                                            if (lockedAxis == TouchDragAxis.NONE) {
+                                                lockedAxis = resolveLockedTouchAxis(dxDp, dyDp, slopDp = 8f)
+                                                if (lockedAxis != TouchDragAxis.NONE) {
+                                                    consumingStream = shouldConsumeClaimedTouch(lockedAxis, ancestorAxes)
+                                                }
+                                            }
+                                            if (consumingStream) {
+                                                change.consume()
+                                            }
+                                            SpatialJniBridge.dispatchSingleTouch(
+                                                session.nshView, 1, ownedId, node.id, null,
+                                                pageXDp, pageYDp, localXDp, localYDp, uptime,
+                                            )
+                                        }
+                                    }
+                                }
+                                PointerEventType.Release -> {
+                                    if (node.wantsTouch) {
+                                        val releasedId = session.touchOwnership.release(rawId, node.id)
+                                        if (releasedId > 0) {
+                                            if (consumingStream) {
+                                                change.consume()
+                                            }
+                                            SpatialJniBridge.dispatchSingleTouch(
+                                                session.nshView, 2, releasedId, node.id, null,
+                                                pageXDp, pageYDp, localXDp, localYDp, uptime,
+                                            )
+                                        }
+                                    }
+                                    lockedAxis = TouchDragAxis.NONE
+                                    consumingStream = false
+                                }
+                                else -> {
+                                    if (!change.pressed) {
+                                        if (node.wantsTouch) {
+                                            val cancelledId = session.touchOwnership.release(rawId, node.id)
+                                            if (cancelledId > 0) {
+                                                SpatialJniBridge.dispatchSingleTouch(
+                                                    session.nshView, 3, cancelledId, node.id, null,
+                                                    pageXDp, pageYDp, localXDp, localYDp, uptime,
+                                                )
+                                            }
+                                        }
+                                        lockedAxis = TouchDragAxis.NONE
+                                        consumingStream = false
                                     }
                                 }
                             }
                         }
                     }
                 } finally {
-                    val remaining = session.touchOwnership.releaseAllForNode(node.id)
-                    val now = SystemClock.uptimeMillis()
-                    for (pid in remaining) {
-                        SpatialJniBridge.dispatchSingleTouch(
-                            session.nshView, 3, pid, node.id, null,
-                            0f, 0f, 0f, 0f, now,
-                        )
+                    if (node.wantsTouch) {
+                        val remaining = session.touchOwnership.releaseAllForNode(node.id)
+                        val now = SystemClock.uptimeMillis()
+                        for (pid in remaining) {
+                            SpatialJniBridge.dispatchSingleTouch(
+                                session.nshView, 3, pid, node.id, null,
+                                0f, 0f, 0f, 0f, now,
+                            )
+                        }
                     }
                 }
             }
@@ -609,27 +745,41 @@ fun ComposeNodeSubtree(
             interactionSource = interactionSource,
             indication = null,
             onClick = {
+                if (node.wantsTouch && tapTracker.draggedBeyondSlop) {
+                    tapTracker.draggedBeyondSlop = false
+                    return@combinedClickable
+                }
+                val lx = if (tapTracker.hasPoint) tapTracker.localXDp else frame.widthDp * 0.5f
+                val ly = if (tapTracker.hasPoint) tapTracker.localYDp else frame.heightDp * 0.5f
+                val px = if (tapTracker.hasPoint) tapTracker.pageXDp else frame.xDp + lx
+                val py = if (tapTracker.hasPoint) tapTracker.pageYDp else frame.yDp + ly
                 SpatialJniBridge.dispatchPress(
                     session.nshView,
                     node.id,
                     SpatialJniBridge.EVENT_PRESS,
-                    frame.widthDp * 0.5f,
-                    frame.heightDp * 0.5f,
-                    frame.xDp + frame.widthDp * 0.5f,
-                    frame.yDp + frame.heightDp * 0.5f,
+                    lx,
+                    ly,
+                    px,
+                    py,
                 )
             },
             onLongClick = if (wantsLongPress) {
                 {
-                    SpatialJniBridge.dispatchPress(
-                        session.nshView,
-                        node.id,
-                        SpatialJniBridge.EVENT_LONG_PRESS,
-                        frame.widthDp * 0.5f,
-                        frame.heightDp * 0.5f,
-                        frame.xDp + frame.widthDp * 0.5f,
-                        frame.yDp + frame.heightDp * 0.5f,
-                    )
+                    if (!node.wantsTouch || !tapTracker.draggedBeyondSlop) {
+                        val lx = if (tapTracker.hasPoint) tapTracker.localXDp else frame.widthDp * 0.5f
+                        val ly = if (tapTracker.hasPoint) tapTracker.localYDp else frame.heightDp * 0.5f
+                        val px = if (tapTracker.hasPoint) tapTracker.pageXDp else frame.xDp + lx
+                        val py = if (tapTracker.hasPoint) tapTracker.pageYDp else frame.yDp + ly
+                        SpatialJniBridge.dispatchPress(
+                            session.nshView,
+                            node.id,
+                            SpatialJniBridge.EVENT_LONG_PRESS,
+                            lx,
+                            ly,
+                            px,
+                            py,
+                        )
+                    }
                 }
             } else null,
         )

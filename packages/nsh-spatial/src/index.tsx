@@ -63,6 +63,8 @@ export function spatialGlassId(style: "thin" | "regular" | "thick" | "thickest" 
   return `nsh:glass:${style}`;
 }
 
+export const SPATIAL_NO_HOVER_ID = "nsh:hover:none";
+
 /**
  * Progressive multi-window container aligned with NSH's `<Window>` / `<Modal>` model.
  *
