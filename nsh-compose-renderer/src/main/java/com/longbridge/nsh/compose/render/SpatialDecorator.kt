@@ -27,7 +27,7 @@ interface SpatialDecorator {
 
     /**
      * Decorates interactive/pressable nodes (e.g., attaching out-of-process gaze/ray
-     * `spatialHoverEffect` and subtle 3D hover lift on cards and buttons).
+     * `spatialHoverEffect` with rounded-corner clipping and subtle hover scale on cards/buttons).
      */
     @Composable
     fun decorateInteractive(
@@ -35,6 +35,18 @@ interface SpatialDecorator {
         node: NodeState,
         cornerRadiusDp: Float,
     ): Modifier = modifier
+
+    /**
+     * Extended overload supplying per-corner radii `[topStart, topEnd, bottomEnd, bottomStart]`
+     * in `dp` so spatial hover highlights and scale layers match asymmetric or capsule shapes 1:1.
+     */
+    @Composable
+    fun decorateInteractive(
+        modifier: Modifier,
+        node: NodeState,
+        cornerRadiiDp: FloatArray?,
+        maxCornerRadiusDp: Float,
+    ): Modifier = decorateInteractive(modifier, node, maxCornerRadiusDp)
 
     object Noop : SpatialDecorator
 }

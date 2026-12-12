@@ -58,6 +58,12 @@ class AppWindowHost {
         const val MAIN_KEY = "main"
         const val WINDOW_PREFIX = "nsh:window:"
         const val MEDIA_PREFIX = "nsh:media-window:"
+        const val DEFAULT_MAIN_WIDTH_DP = 1240f
+        const val DEFAULT_MAIN_HEIGHT_DP = 780f
+        const val DEFAULT_SECONDARY_WIDTH_DP = 620f
+        const val DEFAULT_SECONDARY_HEIGHT_DP = 780f
+        const val DEFAULT_MEDIA_WIDTH_DP = 1440f
+        const val DEFAULT_MEDIA_HEIGHT_DP = 810f
     }
 
     /** Pending metadata pre-declared by TSX `<SpatialWindow id="...">` before the modal root mounts. */
@@ -65,12 +71,16 @@ class AppWindowHost {
         val key: String,
         val role: WindowRole = WindowRole.SECONDARY,
         val title: String? = null,
-        val defaultWidthDp: Float = 960f,
-        val defaultHeightDp: Float = 780f,
+        val defaultWidthDp: Float = DEFAULT_SECONDARY_WIDTH_DP,
+        val defaultHeightDp: Float = DEFAULT_SECONDARY_HEIGHT_DP,
         val frostedGlass: Boolean = true,
     )
 
     private val specsByKey = ConcurrentMap<String, WindowSpec>()
+    @Volatile
+    private var lastDeclaredSecondarySpec: WindowSpec? = null
+    @Volatile
+    private var lastDeclaredMediaSpec: WindowSpec? = null
     val windowsByNodeId = mutableStateMapOf<Int, WindowDescriptor>()
     val activeWindows = mutableStateListOf<WindowDescriptor>()
 
@@ -78,6 +88,52 @@ class AppWindowHost {
 
     fun declareWindowSpec(spec: WindowSpec) {
         specsByKey.put(spec.key, spec)
+        when (spec.role) {
+            WindowRole.SECONDARY -> lastDeclaredSecondarySpec = spec
+            WindowRole.MEDIA_PANEL -> lastDeclaredMediaSpec = spec
+            else -> {}
+        }
+        // Also propagate updated dimensions/title to any already-mounted window descriptor with the same key.
+        val idx = activeWindows.indexOfFirst { it.windowKey == spec.key }
+        if (idx >= 0) {
+            val existing = activeWindows[idx]
+            val refreshed = existing.copy(
+                title = spec.title ?: existing.title,
+                defaultWidthDp = spec.defaultWidthDp,
+                defaultHeightDp = spec.defaultHeightDp,
+                frostedGlass = spec.frostedGlass,
+            )
+            if (refreshed != existing) {
+                activeWindows[idx] = refreshed
+                windowsByNodeId[existing.rootNodeId] = refreshed
+            }
+        }
+    }
+
+    fun findSpec(key: String): WindowSpec? = specsByKey.get(key)
+
+    fun latestSpecForRole(role: WindowRole): WindowSpec? = when (role) {
+        WindowRole.SECONDARY -> activeWindows.lastOrNull { it.role == WindowRole.SECONDARY }?.let {
+            specsByKey.get(it.windowKey) ?: WindowSpec(
+                key = it.windowKey,
+                role = it.role,
+                title = it.title,
+                defaultWidthDp = it.defaultWidthDp,
+                defaultHeightDp = it.defaultHeightDp,
+                frostedGlass = it.frostedGlass,
+            )
+        } ?: lastDeclaredSecondarySpec
+        WindowRole.MEDIA_PANEL -> activeWindows.lastOrNull { it.role == WindowRole.MEDIA_PANEL }?.let {
+            specsByKey.get(it.windowKey) ?: WindowSpec(
+                key = it.windowKey,
+                role = it.role,
+                title = it.title,
+                defaultWidthDp = it.defaultWidthDp,
+                defaultHeightDp = it.defaultHeightDp,
+                frostedGlass = it.frostedGlass,
+            )
+        } ?: lastDeclaredMediaSpec
+        else -> null
     }
 
     fun ensureMainRoot(rootNodeId: Int) {
@@ -86,8 +142,8 @@ class AppWindowHost {
             windowKey = MAIN_KEY,
             rootNodeId = rootNodeId,
             role = WindowRole.MAIN,
-            defaultWidthDp = 1280f,
-            defaultHeightDp = 800f,
+            defaultWidthDp = DEFAULT_MAIN_WIDTH_DP,
+            defaultHeightDp = DEFAULT_MAIN_HEIGHT_DP,
             frostedGlass = true,
             closeOnEscape = false,
         )
@@ -173,8 +229,8 @@ class AppWindowHost {
                 rootNodeId = nodeId,
                 role = spec?.role ?: WindowRole.SECONDARY,
                 title = spec?.title,
-                defaultWidthDp = spec?.defaultWidthDp ?: 960f,
-                defaultHeightDp = spec?.defaultHeightDp ?: 780f,
+                defaultWidthDp = spec?.defaultWidthDp ?: DEFAULT_SECONDARY_WIDTH_DP,
+                defaultHeightDp = spec?.defaultHeightDp ?: DEFAULT_SECONDARY_HEIGHT_DP,
                 frostedGlass = spec?.frostedGlass ?: true,
                 closeOnEscape = closeOnEscape,
                 ownerRootId = ownerRootId,

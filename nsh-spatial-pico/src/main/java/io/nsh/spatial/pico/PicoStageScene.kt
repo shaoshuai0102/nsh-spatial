@@ -426,12 +426,12 @@ private fun StageFloatingHud(
 
         // Hidden mode: ultra-quiet low-luminance pill compliant with PICO dark-environment guidelines
         if (!controller.hudVisible) {
+            val hiddenPill = RoundedCornerShape(999.dp)
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xB80C0E14))
-                    .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(999.dp))
-                    .spatialHoverEffect()
+                    .picoRoundedHoverEffect(shape = hiddenPill, hoverScale = 1.06f)
+                    .background(Color(0xB80C0E14), hiddenPill)
+                    .border(1.dp, Color(0x28FFFFFF), hiddenPill)
                     .clickable { controller.hudVisible = true }
                     .padding(horizontal = 22.dp, vertical = 9.dp),
             ) {
@@ -856,14 +856,14 @@ private fun OpticsSliderRow(
 
 @Composable
 private fun StageStepperButton(symbol: String, onClick: () -> Unit) {
+    val pill = RoundedCornerShape(999.dp)
     Box(
         modifier = Modifier
             .width(30.dp)
             .height(28.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(StageChipBg)
-            .border(1.dp, StageChipBorder, RoundedCornerShape(999.dp))
-            .spatialHoverEffect()
+            .picoRoundedHoverEffect(shape = pill, hoverScale = 1.08f)
+            .background(StageChipBg, pill)
+            .border(1.dp, StageChipBorder, pill)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -893,12 +893,12 @@ private fun StagePillButton(
         emphasized -> Color(0xFFF6D07A)
         else -> Color(0xFFF2F5FA)
     }
+    val pill = RoundedCornerShape(999.dp)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(999.dp))
-            .spatialHoverEffect()
+            .picoRoundedHoverEffect(shape = pill, hoverScale = 1.06f)
+            .background(bg, pill)
+            .border(1.dp, borderColor, pill)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
@@ -920,12 +920,12 @@ private fun StageMiniButton(
 ) {
     val bg = if (active) StageGold else StageChipBg
     val fg = if (active) StageInk else Color(0xFFDCE2EC)
+    val pill = RoundedCornerShape(999.dp)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(bg)
-            .border(1.dp, if (active) Color(0x55FFE2A0) else StageChipBorder, RoundedCornerShape(999.dp))
-            .spatialHoverEffect()
+            .picoRoundedHoverEffect(shape = pill, hoverScale = 1.06f)
+            .background(bg, pill)
+            .border(1.dp, if (active) Color(0x55FFE2A0) else StageChipBorder, pill)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,

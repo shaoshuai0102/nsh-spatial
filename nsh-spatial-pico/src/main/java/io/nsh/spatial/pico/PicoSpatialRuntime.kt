@@ -12,6 +12,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.longbridge.nsh.SpatialJniBridge
 import com.longbridge.nsh.compose.protocol.DecodedCommand
@@ -42,8 +44,11 @@ import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import com.pico.spatial.ui.platform.containers.OpenStageResult
 import com.pico.spatial.ui.platform.containers.SpatialNavigator
 import com.pico.spatial.ui.platform.containers.StageStyle
+import com.pico.spatial.ui.platform.resize.CaptionBarType
 import com.pico.spatial.ui.platform.resize.ContainerResizeType
+import com.pico.spatial.ui.platform.resize.SpatialContainerUtils
 import com.pico.spatial.ui.platform.resize.WindowContainerConstraintsScope
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -137,6 +142,17 @@ class PicoSpatialRuntime(
                 val nav = primaryNavigator ?: return
                 when (descriptor.role) {
                     WindowRole.SECONDARY -> {
+                        // Keep a single clean side-by-side secondary slot at Placement.right(56dp):
+                        // dismiss any stale secondary window with a different key (e.g. switching
+                        // between Library `detail` and Explore `explore-detail`) so two glass
+                        // panels never overlap at the same 3D spatial pose.
+                        val staleSiblings = session.windowHost.activeWindows.filter {
+                            it.role == WindowRole.SECONDARY && it.windowKey != descriptor.windowKey
+                        }
+                        for (stale in staleSiblings) {
+                            session.requestCloseWindow(stale.rootNodeId)
+                            runCatching { nav.closeWindowContainer(SECONDARY_CONTAINER_ID, stale.windowKey) }
+                        }
                         nav.openWindowContainer(
                             id = SECONDARY_CONTAINER_ID,
                             tag = descriptor.windowKey,
@@ -322,8 +338,10 @@ class PicoSpatialRuntime(
                 val key = (map["id"] as? String)?.takeIf { it.isNotBlank() } ?: "secondary"
                 val roleStr = (map["role"] as? String) ?: "secondary"
                 val role = if (roleStr == "media") WindowRole.MEDIA_PANEL else WindowRole.SECONDARY
-                val w = (map["width"] as? Number)?.toFloat() ?: if (role == WindowRole.MEDIA_PANEL) 1440f else 1040f
-                val h = (map["height"] as? Number)?.toFloat() ?: if (role == WindowRole.MEDIA_PANEL) 810f else 760f
+                val w = (map["width"] as? Number)?.toFloat()
+                    ?: if (role == WindowRole.MEDIA_PANEL) AppWindowHost.DEFAULT_MEDIA_WIDTH_DP else AppWindowHost.DEFAULT_SECONDARY_WIDTH_DP
+                val h = (map["height"] as? Number)?.toFloat()
+                    ?: if (role == WindowRole.MEDIA_PANEL) AppWindowHost.DEFAULT_MEDIA_HEIGHT_DP else AppWindowHost.DEFAULT_SECONDARY_HEIGHT_DP
                 val glass = (map["frostedGlass"] as? Boolean) ?: (role != WindowRole.MEDIA_PANEL)
                 val title = map["title"] as? String
                 session.windowHost.declareWindowSpec(
@@ -471,19 +489,26 @@ fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
     }
 
     // 2. Side-by-Side Secondary Frosted-Glass Windows (`detail` / `explore-detail`)
-    // Placed 56dp to the right of the primary window at matching 860dp height per PICO OS 6 guidelines!
+    // Placed 56dp to the right of the primary window at matching 780dp height (620×780 ergonomic
+    // inspector proportions) with an always-visible system drag caption bar (`CaptionBarType.Default`).
     WindowContainer(
         id = PicoSpatialRuntime.SECONDARY_CONTAINER_ID,
         form = Form.Planar,
-        resizeType = ContainerResizeType.ContentMinSize,
-        defaultSize = WindowContainerSize(width = 1040.dp, height = 860.dp),
-        enableMaterialBackground = true,
-        placement = {
-            val anchor = containers.firstOrNull {
-                it.id != PicoSpatialRuntime.SECONDARY_CONTAINER_ID &&
-                    it.id != PicoSpatialRuntime.MEDIA_CONTAINER_ID
+        properties = {
+            val spec = runtime.session.windowHost.latestSpecForRole(WindowRole.SECONDARY)
+            val widthDp = (spec?.defaultWidthDp ?: AppWindowHost.DEFAULT_SECONDARY_WIDTH_DP).coerceIn(460f, 1600f)
+            val heightDp = (spec?.defaultHeightDp ?: AppWindowHost.DEFAULT_SECONDARY_HEIGHT_DP).coerceIn(480f, 1200f)
+            defaultSize = WindowContainerSize(width = widthDp.dp, height = heightDp.dp)
+            resizeType = ContainerResizeType.ContentMinSize
+            enableMaterialBackground = spec?.frostedGlass ?: true
+            defaultCaptionBarType = CaptionBarType.Default
+            placement = {
+                val anchor = containers.firstOrNull {
+                    it.id != PicoSpatialRuntime.SECONDARY_CONTAINER_ID &&
+                        it.id != PicoSpatialRuntime.MEDIA_CONTAINER_ID
+                }
+                if (anchor != null) Placement.right(anchor, offset = 56.dp) else Placement.none()
             }
-            if (anchor != null) Placement.right(anchor, offset = 56.dp) else Placement.none()
         },
     ) {
         val windowKey = this.bundle?.getString(PicoSpatialRuntime.EXTRA_WINDOW_KEY)
@@ -499,9 +524,15 @@ fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
     WindowContainer(
         id = PicoSpatialRuntime.MEDIA_CONTAINER_ID,
         form = Form.Planar,
-        resizeType = ContainerResizeType.ContentMinSize,
-        defaultSize = WindowContainerSize(width = 1440.dp, height = 810.dp),
-        enableMaterialBackground = false,
+        properties = {
+            val spec = runtime.session.windowHost.latestSpecForRole(WindowRole.MEDIA_PANEL)
+            val widthDp = (spec?.defaultWidthDp ?: AppWindowHost.DEFAULT_MEDIA_WIDTH_DP).coerceIn(640f, 2200f)
+            val heightDp = (spec?.defaultHeightDp ?: AppWindowHost.DEFAULT_MEDIA_HEIGHT_DP).coerceIn(360f, 1400f)
+            defaultSize = WindowContainerSize(width = widthDp.dp, height = heightDp.dp)
+            resizeType = ContainerResizeType.ContentMinSize
+            enableMaterialBackground = false
+            defaultCaptionBarType = CaptionBarType.Default
+        },
     ) {
         val windowKey = this.bundle?.getString(PicoSpatialRuntime.EXTRA_WINDOW_KEY)
         SecondarySpatialWindowContent(
@@ -533,8 +564,10 @@ private fun WindowContainerConstraintsScope.SecondarySpatialWindowContent(
     darkScheme: ColorScheme,
 ) {
     val rootModifier = Modifier
-        .windowConstraints(minWidth = 520.dp, minHeight = 400.dp)
+        .windowConstraints(minWidth = 480.dp, minHeight = 460.dp)
         .fillMaxSize()
+    val context = LocalContext.current
+    val density = LocalDensity.current.density
     val navigator = LocalSpatialNavigator.current
     val effectiveKey = windowKey ?: if (frostedGlass) "secondary" else "media"
 
@@ -561,6 +594,17 @@ private fun WindowContainerConstraintsScope.SecondarySpatialWindowContent(
     }
 
     if (descriptor != null) {
+        // Apply configured default window dimensions if `spatial.window.configure` arrived asynchronously
+        // right after `openWindowContainer` first created the container.
+        LaunchedEffect(descriptor.windowKey, descriptor.defaultWidthDp, descriptor.defaultHeightDp) {
+            val targetW = (descriptor.defaultWidthDp * density).roundToInt()
+            val targetH = (descriptor.defaultHeightDp * density).roundToInt()
+            if (targetW > 0 && targetH > 0) {
+                runCatching {
+                    SpatialContainerUtils.resizeCurrentWindowContainer(context, targetW, targetH)
+                }
+            }
+        }
         // Notify TSX only if user closed this independent spatial window from system chrome while still mounted
         DisposableEffect(descriptor.rootNodeId) {
             onDispose {

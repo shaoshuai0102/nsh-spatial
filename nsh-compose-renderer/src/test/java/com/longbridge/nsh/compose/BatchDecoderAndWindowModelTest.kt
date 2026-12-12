@@ -13,6 +13,11 @@ import com.longbridge.nsh.compose.protocol.DecodedViewProps
 import com.longbridge.nsh.compose.protocol.MountOpcodes
 import com.longbridge.nsh.compose.protocol.NodeKinds
 import com.longbridge.nsh.compose.protocol.NshProtocolVersion
+import com.longbridge.nsh.compose.render.ChildOutsetDp
+import com.longbridge.nsh.compose.render.computeUnclippedChildOutsetDp
+import com.longbridge.nsh.compose.render.sanitizeCornerRadiiDp
+import com.longbridge.nsh.compose.tree.NodeFrame
+import com.longbridge.nsh.compose.tree.NodeState
 import com.longbridge.nsh.compose.tree.NodeTree
 import com.longbridge.nsh.compose.window.AppWindowHost
 import com.longbridge.nsh.compose.window.WindowRole
@@ -261,6 +266,100 @@ class BatchDecoderAndWindowModelTest {
         assertEquals(2, grad.colors.size)
         assertEquals(0xEE000000.toInt(), grad.colors[1])
     }
+
+    @Test
+    fun `expands unclipped waterfall band hit-test envelope for cross-band negative-y cards while preserving clipped and styled boxes`() {
+        val nodes = HashMap<Int, NodeState>()
+        val band = NodeState(100, NodeKinds.VIEW).apply {
+            frame = NodeFrame(0f, 380f, 1200f, 360f)
+        }
+        val crossBandCard = NodeState(101, NodeKinds.VIEW).apply {
+            parentId = 100
+            // Upper poster half extends 115dp above band top (`y = -115dp`), bottom extends 45dp below (`360 + 45 = 405dp`)
+            frame = NodeFrame(0f, -115f, 290f, 520f)
+        }
+        band.children.add(101)
+        nodes[100] = band
+        nodes[101] = crossBandCard
+
+        val outset = computeUnclippedChildOutsetDp(nodes, band)
+        assertTrue(outset.hasAny)
+        assertEquals(0f, outset.leftDp, 0.001f)
+        assertEquals(115f, outset.topDp, 0.001f)
+        assertEquals(0f, outset.rightDp, 0.001f)
+        assertEquals(45f, outset.bottomDp, 0.001f)
+
+        // Enabling overflow:hidden (`clipOverflow = true`) must NOT expand hit bounds outside the clip box
+        band.style = testStyle(id = 100, clipOverflow = true, backgroundArgb = 0)
+        assertEquals(ChildOutsetDp.Zero, computeUnclippedChildOutsetDp(nodes, band))
+
+        // Opaque styled boxes must NOT shift their own visual background box
+        band.style = testStyle(id = 100, clipOverflow = false, backgroundArgb = 0xFF1A1E28.toInt())
+        assertEquals(ChildOutsetDp.Zero, computeUnclippedChildOutsetDp(nodes, band))
+    }
+
+    @Test
+    fun `clamps rounded-full capsule corner radii to physical half-dimension and refreshes live WindowSpec dimensions`() {
+        val clamped = sanitizeCornerRadiiDp(
+            rawRadii = floatArrayOf(9999f, Float.MAX_VALUE, 9999f, 9999f),
+            widthDp = 108f,
+            heightDp = 40f,
+        )
+        assertNotNull(clamped)
+        assertEquals(20f, clamped!![0], 0.001f)
+        assertEquals(20f, clamped[1], 0.001f)
+        assertEquals(20f, clamped[2], 0.001f)
+        assertEquals(20f, clamped[3], 0.001f)
+
+        // Default secondary window uses ergonomic 620x780 inspector proportions and updates live on declareWindowSpec
+        val host = AppWindowHost()
+        val modal = NodeState(88, NodeKinds.MODAL)
+        host.onModalRootMounted(88, modal, ownerRootId = 1)
+        host.onModalPropsUpdated(88, "nsh:window:detail")
+        val initial = host.findByKey("detail")!!
+        assertEquals(620f, initial.defaultWidthDp, 0.001f)
+        assertEquals(780f, initial.defaultHeightDp, 0.001f)
+
+        host.declareWindowSpec(
+            AppWindowHost.WindowSpec(
+                key = "detail",
+                role = WindowRole.SECONDARY,
+                defaultWidthDp = 640f,
+                defaultHeightDp = 800f,
+            )
+        )
+        val refreshed = host.findByKey("detail")!!
+        assertEquals(640f, refreshed.defaultWidthDp, 0.001f)
+        assertEquals(800f, refreshed.defaultHeightDp, 0.001f)
+        assertEquals(640f, host.latestSpecForRole(WindowRole.SECONDARY)!!.defaultWidthDp, 0.001f)
+    }
+
+    private fun testStyle(id: Int, clipOverflow: Boolean, backgroundArgb: Int): DecodedStyle = DecodedStyle(
+        id = id,
+        backgroundArgb = backgroundArgb,
+        cornerRadiiDp = floatArrayOf(0f, 0f, 0f, 0f),
+        continuousCorners = false,
+        borderWidthsDp = floatArrayOf(0f, 0f, 0f, 0f),
+        borderColorsArgb = intArrayOf(0, 0, 0, 0),
+        borderStyle = 0,
+        opacity = 1f,
+        clipOverflow = clipOverflow,
+        txDp = 0f,
+        tyDp = 0f,
+        scaleX = 1f,
+        scaleY = 1f,
+        rotateDeg = 0f,
+        rotateXDeg = 0f,
+        rotateYDeg = 0f,
+        perspective = 0f,
+        tintArgb = null,
+        elevationDp = 0f,
+        hidden = false,
+        backdropBlurDp = 0f,
+        boxShadowBlurDp = 0f,
+        boxShadowColorArgb = 0,
+        gradients = emptyList(),
+    )
 
     private fun writeMinimalViewProps(
         buf: ByteBuffer,

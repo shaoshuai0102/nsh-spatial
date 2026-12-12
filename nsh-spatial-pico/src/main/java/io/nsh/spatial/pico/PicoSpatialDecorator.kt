@@ -1,17 +1,103 @@
 package io.nsh.spatial.pico
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.longbridge.nsh.compose.render.SpatialDecorator
+import com.longbridge.nsh.compose.render.sanitizeCornerRadiiDp
 import com.longbridge.nsh.compose.tree.NodeState
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.pico.spatial.ui.foundation.hover.tween
 import com.pico.spatial.ui.foundation.layout.offset
 import com.pico.spatial.ui.foundation.material.backgroundMaterial
+import com.pico.spatial.ui.graphics.SpatialHoverStyle
 import com.pico.spatial.ui.platform.Material
 import com.pico.spatial.ui.platform.MaterialHighlight
+import kotlin.math.min
+
+internal data class SpatialHoverSpec(
+    val radiiDp: FloatArray,
+    val hoverScale: Float,
+) {
+    val shape: RoundedCornerShape
+        get() = RoundedCornerShape(
+            topStart = radiiDp[0].dp,
+            topEnd = radiiDp[1].dp,
+            bottomEnd = radiiDp[2].dp,
+            bottomStart = radiiDp[3].dp,
+        )
+}
+
+/**
+ * Pure policy resolving the rounded corner radii and out-of-process gaze scale factor for an
+ * interactive NSH node on PICO OS 6:
+ * - Preserves explicit per-corner CSS/Tailwind radii (clamped safely to `min(width, height) / 2` so
+ *   `rounded-full` capsules like Detail Play buttons always clip to an exact pill shape);
+ * - Gives transparent icon hit-boxes (`<= 64dp`, ~square) a circular hover halo and transparent
+ *   text/row buttons a soft `10dp` rounded halo instead of an unclipped sharp rectangle;
+ * - Applies tactile `1.06x` gaze scale on compact buttons/chips and subtle `1.025x` lift scale on
+ *   medium cards/rows while skipping tiny (`< 20dp`) or full-window (`> 640x480dp`) backdrops.
+ */
+internal fun resolveSpatialHoverSpec(
+    widthDp: Float,
+    heightDp: Float,
+    cornerRadiiDp: FloatArray?,
+    maxCornerRadiusDp: Float,
+    backgroundArgb: Int,
+): SpatialHoverSpec? {
+    if (widthDp < 20f || heightDp < 20f) return null
+    if (widthDp > 640f && heightDp > 480f) return null
+
+    val sanitized = sanitizeCornerRadiiDp(cornerRadiiDp, widthDp, heightDp)
+    val resolvedRadii = if (sanitized != null && maxCornerRadiusDp > 0f) {
+        sanitized
+    } else {
+        val bgAlpha = (backgroundArgb ushr 24) and 0xFF
+        val hasSolidOpaqueFill = bgAlpha >= 0xD0
+        if (!hasSolidOpaqueFill) {
+            val aspect = widthDp / heightDp.coerceAtLeast(1f)
+            val fallback = if (widthDp <= 64f && heightDp <= 64f && aspect in 0.67f..1.5f) {
+                min(widthDp, heightDp) * 0.5f
+            } else {
+                min(10f, min(widthDp, heightDp) * 0.5f)
+            }
+            floatArrayOf(fallback, fallback, fallback, fallback)
+        } else {
+            floatArrayOf(0f, 0f, 0f, 0f)
+        }
+    }
+
+    val isCompactControl = heightDp <= 72f && widthDp <= 320f
+    val scale = if (isCompactControl) 1.06f else 1.025f
+    return SpatialHoverSpec(radiiDp = resolvedRadii, hoverScale = scale)
+}
+
+/**
+ * Applies PICO OS 6 out-of-process gaze scale + rounded highlight without clipping the scaled edges:
+ * 1. Outer layer scales the entire control smoothly in the system compositor (`1.06x` / `1.025x`);
+ * 2. Middle layer clips both the control background and the inner highlight layer to [shape];
+ * 3. Inner layer renders PICO's native `SpatialHoverStyle.Highlight` strictly inside [shape].
+ */
+internal fun Modifier.picoRoundedHoverEffect(
+    shape: RoundedCornerShape,
+    hoverScale: Float = 1.06f,
+): Modifier = this
+    .spatialHoverEffect { ctx ->
+        val active = ctx.isActive
+        animation(
+            tween(
+                durationMillis = if (active) 150 else 130,
+            )
+        ) {
+            scale(scale = if (active) hoverScale else 1f)
+        }
+    }
+    .clip(shape)
+    .spatialHoverEffect(SpatialHoverStyle.Highlight)
 
 /**
  * PICO OS 6.3+ implementation of [SpatialDecorator].
@@ -78,11 +164,34 @@ object PicoSpatialDecorator : SpatialDecorator {
         node: NodeState,
         cornerRadiusDp: Float,
     ): Modifier {
+        val radii = if (cornerRadiusDp > 0f) {
+            floatArrayOf(cornerRadiusDp, cornerRadiusDp, cornerRadiusDp, cornerRadiusDp)
+        } else {
+            node.style?.cornerRadiiDp
+        }
+        return decorateInteractive(modifier, node, radii, cornerRadiusDp)
+    }
+
+    @Composable
+    override fun decorateInteractive(
+        modifier: Modifier,
+        node: NodeState,
+        cornerRadiiDp: FloatArray?,
+        maxCornerRadiusDp: Float,
+    ): Modifier {
         val f = node.frame
-        // Skip zero/tiny nodes or full-window backdrops to prevent spatial node bloat and full-screen hover flash.
-        if (f.widthDp < 24f || f.heightDp < 24f) return modifier
-        if (f.widthDp > 640f && f.heightDp > 480f) return modifier
-        return modifier.spatialHoverEffect()
+        val bg = if (node.animated.has(7)) node.animated.fillArgb else (node.style?.backgroundArgb ?: 0)
+        val spec = resolveSpatialHoverSpec(
+            widthDp = f.widthDp,
+            heightDp = f.heightDp,
+            cornerRadiiDp = cornerRadiiDp,
+            maxCornerRadiusDp = maxCornerRadiusDp,
+            backgroundArgb = bg,
+        ) ?: return modifier
+        return modifier.picoRoundedHoverEffect(
+            shape = spec.shape,
+            hoverScale = spec.hoverScale,
+        )
     }
 
     private fun resolveExplicitElevationDp(node: NodeState): Float {

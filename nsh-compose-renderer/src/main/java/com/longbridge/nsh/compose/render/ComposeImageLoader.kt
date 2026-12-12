@@ -19,23 +19,45 @@ import kotlin.math.roundToInt
 class ComposeImageLoader(
     private val nshViewProvider: () -> NshView?,
 ) {
-    private val memoryCache = object : LruCache<String, ImageBitmap>(48 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int =
-            (value.width * value.height * 4).coerceAtLeast(1024)
+    private data class CachedEntry(
+        val bitmap: ImageBitmap,
+        val sampledDown: Boolean,
+    ) {
+        val maxDimPx: Int get() = maxOf(bitmap.width, bitmap.height)
     }
 
-    fun getCached(uri: String): ImageBitmap? = memoryCache.get(uri)
+    private val memoryCache = object : LruCache<String, CachedEntry>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: CachedEntry): Int =
+            (value.bitmap.width * value.bitmap.height * 4).coerceAtLeast(1024)
+    }
+
+    fun getCached(uri: String, targetMaxPx: Int = 0): ImageBitmap? {
+        val entry = memoryCache.get(uri) ?: return null
+        if (isCacheEntrySufficient(entry, targetMaxPx)) {
+            return entry.bitmap
+        }
+        return null
+    }
 
     suspend fun load(uri: String, targetMaxPx: Int, density: Float): ImageBitmap? {
-        memoryCache.get(uri)?.let { return it }
+        memoryCache.get(uri)?.takeIf { isCacheEntrySufficient(it, targetMaxPx) }?.let { return it.bitmap }
         return withContext(Dispatchers.IO) {
-            memoryCache.get(uri)?.let { return@withContext it }
+            memoryCache.get(uri)?.takeIf { isCacheEntrySufficient(it, targetMaxPx) }?.let { return@withContext it.bitmap }
             val bytes = fetchBytes(uri) ?: return@withContext null
-            val bitmap = decodeBytes(uri, bytes, targetMaxPx, density) ?: return@withContext null
-            val img = bitmap.asImageBitmap()
-            memoryCache.put(uri, img)
+            val decoded = decodeBytes(uri, bytes, targetMaxPx, density) ?: return@withContext null
+            val img = decoded.first.asImageBitmap()
+            val entry = CachedEntry(bitmap = img, sampledDown = decoded.second)
+            val existing = memoryCache.get(uri)
+            if (existing == null || !entry.sampledDown || (existing.sampledDown && entry.maxDimPx >= existing.maxDimPx)) {
+                memoryCache.put(uri, entry)
+            }
             img
         }
+    }
+
+    private fun isCacheEntrySufficient(entry: CachedEntry, targetMaxPx: Int): Boolean {
+        if (!entry.sampledDown || targetMaxPx <= 0) return true
+        return entry.maxDimPx >= (targetMaxPx * 0.8f).roundToInt()
     }
 
     private fun fetchBytes(uri: String): ByteArray? {
@@ -80,7 +102,7 @@ class ComposeImageLoader(
         return null
     }
 
-    private fun decodeBytes(uri: String, bytes: ByteArray, targetMaxPx: Int, density: Float): android.graphics.Bitmap? {
+    private fun decodeBytes(uri: String, bytes: ByteArray, targetMaxPx: Int, density: Float): Pair<android.graphics.Bitmap, Boolean>? {
         val looksLikeSvg = uri.endsWith(".svg", ignoreCase = true) ||
             uri.startsWith("data:image/svg+xml") ||
             (bytes.size > 4 && String(bytes, 0, minOf(bytes.size, 64)).trimStart().let {
@@ -97,7 +119,7 @@ class ComposeImageLoader(
                     android.graphics.Bitmap.Config.ARGB_8888
                 )
                 bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(rgba))
-                return bmp
+                return bmp to (targetMaxPx > 0)
             }
         }
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -110,6 +132,7 @@ class ComposeImageLoader(
             }
         }
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+        return bmp to (sample > 1)
     }
 }

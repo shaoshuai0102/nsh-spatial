@@ -88,7 +88,7 @@ export function SpatialWindow(props: {
       id: props.id,
       role,
       title: props.title ?? null,
-      width: props.width ?? (role === "media" ? 1440 : 960),
+      width: props.width ?? (role === "media" ? 1440 : 620),
       height: props.height ?? (role === "media" ? 810 : 780),
       frostedGlass: props.frostedGlass ?? role !== "media",
     }).catch(() => undefined);

@@ -1,7 +1,10 @@
 package com.longbridge.nsh.compose.render
 
+import android.content.Context
 import android.os.SystemClock
 import android.text.Layout
+import android.view.MotionEvent
+import android.widget.FrameLayout
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -77,7 +80,110 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+
+/**
+ * Extra hit-test envelope around a transparent, non-clipping structural `VIEW` (such as NSH
+ * `WaterfallList` bands `waterfall-band-*` whose cards intentionally extend above `y = 0` or below
+ * `band.height` when balancing columns across chunk boundaries).
+ *
+ * Jetpack Compose short-circuits `LayoutNode.hitTest` whenever a pointer falls outside a parent
+ * `Placeable`'s `[0..width, 0..height]` box. Expanding transparent non-clipping structural wrappers
+ * by [ChildOutsetDp] and offsetting their internal placement by `(+leftDp, +topDp)` keeps every
+ * visual pixel at its exact Taffy screen coordinate while making cross-band card posters 100%
+ * hit-testable!
+ */
+data class ChildOutsetDp(
+    val leftDp: Float = 0f,
+    val topDp: Float = 0f,
+    val rightDp: Float = 0f,
+    val bottomDp: Float = 0f,
+) {
+    val hasAny: Boolean
+        get() = leftDp > 0.5f || topDp > 0.5f || rightDp > 0.5f || bottomDp > 0.5f
+
+    companion object {
+        val Zero = ChildOutsetDp()
+    }
+}
+
+/**
+ * Clamps per-corner radii to physical half-bounds (`min(width, height) / 2`) so CSS/Tailwind
+ * `rounded-full` (`9999px` or `Float.MAX_VALUE`) never overflows `Dp.toPx()` integer conversion in
+ * Compose or out-of-process spatial hover clip nodes.
+ */
+fun sanitizeCornerRadiiDp(
+    rawRadii: FloatArray?,
+    widthDp: Float,
+    heightDp: Float,
+): FloatArray? {
+    if (rawRadii == null || rawRadii.size < 4) return null
+    val hasPositive = rawRadii.any { it.isFinite() && it > 0f }
+    if (!hasPositive) return null
+    val limit = if (widthDp > 0f && heightDp > 0f) {
+        (min(widthDp, heightDp) * 0.5f).coerceAtLeast(0f)
+    } else {
+        999f
+    }
+    return FloatArray(4) { idx ->
+        val r = rawRadii[idx]
+        if (!r.isFinite() || r <= 0f) 0f else r.coerceAtMost(limit)
+    }
+}
+
+fun computeUnclippedChildOutsetDp(
+    nodes: Map<Int, NodeState>,
+    node: NodeState,
+    depth: Int = 0,
+): ChildOutsetDp {
+    if (depth > 2) return ChildOutsetDp.Zero
+    if (node.kind != NodeKinds.VIEW || node.children.isEmpty()) return ChildOutsetDp.Zero
+    val style = node.style
+    if (style?.hidden == true || style?.clipOverflow == true) return ChildOutsetDp.Zero
+    if (node.isInteractive || node.wantsTouch) return ChildOutsetDp.Zero
+    val hasVisualChrome = ((style?.backgroundArgb ?: 0) ushr 24) != 0 ||
+        !style?.gradients.isNullOrEmpty() ||
+        (style?.borderWidthsDp?.maxOrNull() ?: 0f) > 0f
+    if (hasVisualChrome) return ChildOutsetDp.Zero
+
+    val selfW = node.frame.widthDp.coerceAtLeast(0f)
+    val selfH = node.frame.heightDp.coerceAtLeast(0f)
+    var maxLeft = 0f
+    var maxTop = 0f
+    var maxRight = 0f
+    var maxBottom = 0f
+
+    for (childId in node.children) {
+        val child = nodes[childId] ?: continue
+        if (child.style?.hidden == true) continue
+        val cf = child.frame
+        val nested = computeUnclippedChildOutsetDp(nodes, child, depth + 1)
+        val totalW = cf.widthDp + nested.leftDp + nested.rightDp
+        val totalH = cf.heightDp + nested.topDp + nested.bottomDp
+        if (totalW <= 0f && totalH <= 0f) continue
+
+        val cLeft = cf.xDp - nested.leftDp
+        val cTop = cf.yDp - nested.topDp
+        val cRight = cf.xDp + cf.widthDp.coerceAtLeast(0f) + nested.rightDp
+        val cBottom = cf.yDp + cf.heightDp.coerceAtLeast(0f) + nested.bottomDp
+
+        if (cLeft < 0f) maxLeft = max(maxLeft, -cLeft)
+        if (cTop < 0f) maxTop = max(maxTop, -cTop)
+        if (cRight > selfW) maxRight = max(maxRight, cRight - selfW)
+        if (cBottom > selfH) maxBottom = max(maxBottom, cBottom - selfH)
+    }
+
+    if (maxLeft <= 0.5f && maxTop <= 0.5f && maxRight <= 0.5f && maxBottom <= 0.5f) {
+        return ChildOutsetDp.Zero
+    }
+    return ChildOutsetDp(
+        leftDp = maxLeft,
+        topDp = maxTop,
+        rightDp = maxRight,
+        bottomDp = maxBottom,
+    )
+}
 
 /**
  * Renders an NSH window root (`rootNodeId`) natively in Jetpack Compose, reporting live window
@@ -173,17 +279,23 @@ fun ComposeNodeSubtree(
         peMode == PointerEventsMode.NONE ||
         peMode == PointerEventsMode.BOX_ONLY
 
-    val radii = style?.cornerRadiiDp
+    val radii = sanitizeCornerRadiiDp(style?.cornerRadiiDp, frame.widthDp, frame.heightDp)
     val maxRadius = radii?.maxOrNull() ?: 0f
     val shape = if (radii != null && maxRadius > 0f) {
         RoundedCornerShape(
-            topStart = radii[0].coerceAtLeast(0f).dp,
-            topEnd = radii[1].coerceAtLeast(0f).dp,
-            bottomEnd = radii[2].coerceAtLeast(0f).dp,
-            bottomStart = radii[3].coerceAtLeast(0f).dp,
+            topStart = radii[0].dp,
+            topEnd = radii[1].dp,
+            bottomEnd = radii[2].dp,
+            bottomStart = radii[3].dp,
         )
     } else {
         RectangleShape
+    }
+
+    val childOutset = if (isWindowRoot) {
+        ChildOutsetDp.Zero
+    } else {
+        computeUnclippedChildOutsetDp(session.tree.observableNodes, node)
     }
 
     val interactionSource = remember(node.id) { MutableInteractionSource() }
@@ -207,12 +319,12 @@ fun ComposeNodeSubtree(
         Modifier.fillMaxSize()
     } else {
         Modifier.size(
-            width = frame.widthDp.coerceAtLeast(0f).dp,
-            height = frame.heightDp.coerceAtLeast(0f).dp,
+            width = (frame.widthDp.coerceAtLeast(0f) + childOutset.leftDp + childOutset.rightDp).dp,
+            height = (frame.heightDp.coerceAtLeast(0f) + childOutset.topDp + childOutset.bottomDp).dp,
         )
     }
 
-    // Spatial elevation, backdrop material, and gaze hover via vendor-neutral SPI
+    // Spatial elevation & backdrop material via vendor-neutral SPI
     mod = decorator.decorateNode(
         modifier = mod,
         node = node,
@@ -220,11 +332,9 @@ fun ComposeNodeSubtree(
         isRootOfGlassWindow = isWindowRoot && isFrostedGlassWindow,
     )
 
-    if (node.isInteractive && selfAcceptsPointer) {
-        mod = decorator.decorateInteractive(mod, node, maxRadius)
-    }
-
     // Draw-phase animated transforms & opacity (`Native.afterBatch` / `Native.tick`) — zero recomposition!
+    // Applied BEFORE spatial hover decoration so out-of-process gaze collision & hover layers track
+    // the node's live animated position and visibility cleanly.
     val anim = node.animated
     mod = mod.graphicsLayer {
         val baseOpacity = style?.opacity ?: 1f
@@ -238,6 +348,11 @@ fun ComposeNodeSubtree(
         rotationZ = if (anim.has(6)) anim.rotateDeg else (style?.rotateDeg ?: 0f)
         rotationX = if (anim.has(8)) anim.rotateXDeg else (style?.rotateXDeg ?: 0f)
         rotationY = if (anim.has(9)) anim.rotateYDeg else (style?.rotateYDeg ?: 0f)
+    }
+
+    // Spatial gaze hover decoration (outer hover scale + rounded clip + rounded highlight)
+    if (node.isInteractive && selfAcceptsPointer) {
+        mod = decorator.decorateInteractive(mod, node, radii, maxRadius)
     }
 
     if (style?.clipOverflow == true || maxRadius > 0f) {
@@ -408,7 +523,7 @@ fun ComposeNodeSubtree(
         NodeKinds.SCROLL -> RenderScrollNode(session, node, mod, childrenBlockPointer)
         NodeKinds.INPUT -> RenderInputNode(session, node, mod)
         NodeKinds.STACK -> RenderStackNode(session, node, mod, isFrostedGlassWindow, windowWidthDp, windowHeightDp, childrenBlockPointer)
-        NodeKinds.COMPONENT -> RenderComponentNode(session, node, mod)
+        NodeKinds.COMPONENT -> RenderComponentNode(session, node, mod, !selfAcceptsPointer || childrenBlockPointer)
         else -> RenderBoxChildren(
             session = session,
             node = node,
@@ -417,6 +532,8 @@ fun ComposeNodeSubtree(
             windowWidthDp = windowWidthDp,
             windowHeightDp = windowHeightDp,
             pointerEventsBlocked = childrenBlockPointer,
+            contentOffsetXDp = childOutset.leftDp,
+            contentOffsetYDp = childOutset.topDp,
         )
     }
 }
@@ -434,6 +551,8 @@ private fun RenderBoxChildren(
     windowWidthDp: Float = 0f,
     windowHeightDp: Float = 0f,
     pointerEventsBlocked: Boolean = false,
+    contentOffsetXDp: Float = 0f,
+    contentOffsetYDp: Float = 0f,
 ) {
     val childIds = node.children.toList()
     if (childIds.isEmpty()) {
@@ -447,6 +566,9 @@ private fun RenderBoxChildren(
     if (visibleChildren.isEmpty()) {
         Box(modifier = modifier)
         return
+    }
+    val childOutsets = visibleChildren.map { child ->
+        computeUnclippedChildOutsetDp(session.tree.observableNodes, child)
     }
     Layout(
         modifier = modifier,
@@ -472,8 +594,9 @@ private fun RenderBoxChildren(
         val placeables = ArrayList<androidx.compose.ui.layout.Placeable>(count)
         for (index in 0 until count) {
             val cf = visibleChildren[index].frame
-            val cw = (cf.widthDp.coerceAtLeast(0f).dp.toPx()).roundToInt()
-            val ch = (cf.heightDp.coerceAtLeast(0f).dp.toPx()).roundToInt()
+            val co = childOutsets[index]
+            val cw = ((cf.widthDp.coerceAtLeast(0f) + co.leftDp + co.rightDp).dp.toPx()).roundToInt()
+            val ch = ((cf.heightDp.coerceAtLeast(0f) + co.topDp + co.bottomDp).dp.toPx()).roundToInt()
             placeables.add(measurables[index].measure(Constraints.fixed(cw, ch)))
         }
         val selfW = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
@@ -481,9 +604,10 @@ private fun RenderBoxChildren(
         layout(selfW, selfH) {
             for (index in 0 until count) {
                 val cf = visibleChildren[index].frame
+                val co = childOutsets[index]
                 placeables[index].place(
-                    x = (cf.xDp.dp.toPx()).roundToInt(),
-                    y = (cf.yDp.dp.toPx()).roundToInt(),
+                    x = ((cf.xDp - co.leftDp + contentOffsetXDp).dp.toPx()).roundToInt(),
+                    y = ((cf.yDp - co.topDp + contentOffsetYDp).dp.toPx()).roundToInt(),
                 )
             }
         }
@@ -595,10 +719,10 @@ private fun RenderImageNode(
     val img = node.image
     val uri = img?.uri
     val density = LocalDensity.current.density
-    var bitmap by remember(uri) {
-        mutableStateOf<ImageBitmap?>(uri?.let { session.imageLoader.getCached(it) })
-    }
     val maxDimPx = max(node.frame.widthDp, node.frame.heightDp).times(density).roundToInt().coerceAtLeast(128)
+    var bitmap by remember(uri, maxDimPx) {
+        mutableStateOf<ImageBitmap?>(uri?.let { session.imageLoader.getCached(it, maxDimPx) })
+    }
 
     LaunchedEffect(node.id, uri, maxDimPx) {
         if (uri.isNullOrEmpty()) {
@@ -864,6 +988,30 @@ private fun RenderStackNode(
 }
 
 /**
+ * Android View wrapper that strictly enforces CSS/NSH `pointerEvents: "none"` on embedded
+ * `AndroidView` surfaces (such as `CardPreviewSurface` inline preview `TextureView`s) so native
+ * views inside non-interactive overlays NEVER swallow gaze/pinch/touch clicks on parent cards.
+ */
+private class PointerPassthroughFrameLayout(context: Context) : FrameLayout(context) {
+    var blockPointerEvents: Boolean = false
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (blockPointerEvents) return false
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchHoverEvent(event: MotionEvent?): Boolean {
+        if (blockPointerEvents) return false
+        return super.dispatchHoverEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent?): Boolean {
+        if (blockPointerEvents) return false
+        return super.dispatchGenericMotionEvent(event)
+    }
+}
+
+/**
  * Renders either a first-class `@Composable` spatial component ([ComposeComponentFactory]) or a
  * registered `NshComponent` (`android.view.View`) via `AndroidView`.
  */
@@ -872,6 +1020,7 @@ private fun RenderComponentNode(
     session: ComposeEngineSession,
     node: NodeState,
     modifier: Modifier,
+    pointerEventsBlocked: Boolean = false,
 ) {
     val name = node.componentName
     if (name.isNullOrEmpty()) {
@@ -905,7 +1054,25 @@ private fun RenderComponentNode(
 
     if (legacy != null) {
         AndroidView(
-            factory = { legacy.view() },
+            factory = { ctx ->
+                PointerPassthroughFrameLayout(ctx).apply {
+                    blockPointerEvents = pointerEventsBlocked
+                    val child = legacy.view()
+                    (child.parent as? android.view.ViewGroup)?.removeView(child)
+                    addView(
+                        child,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                }
+            },
+            update = { wrapper ->
+                wrapper.blockPointerEvents = pointerEventsBlocked
+                wrapper.isClickable = !pointerEventsBlocked
+                wrapper.isFocusable = !pointerEventsBlocked
+            },
             modifier = modifier,
         )
     } else {

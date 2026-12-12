@@ -108,9 +108,8 @@ private fun SpatialDockNavButton(
     Row(
         modifier = Modifier
             .height(44.dp)
-            .clip(pill)
+            .picoRoundedHoverEffect(shape = pill, hoverScale = 1.06f)
             .background(bg, pill)
-            .spatialHoverEffect()
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
