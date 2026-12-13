@@ -169,7 +169,7 @@ dependencies {
 
 /**
  * Produces a lightweight host-embeddable AAR (`build/outputs/aar/nsh-compose-renderer-embed-release.aar`)
- * without bundled `jni/*/libnsh.so` or `libs/nsh-runtime-core.jar`, for downstream hosts that already
+ * without bundled `jni/<abi>/libnsh.so` or `libs/nsh-runtime-core.jar`, for downstream hosts that already
  * supply their own pinned & stripped `nsh.aar` (with `NshView.class` stripped).
  */
 tasks.register("packageEmbedReleaseAar") {

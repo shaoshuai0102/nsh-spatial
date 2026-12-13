@@ -26,20 +26,23 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.geometry.DpOffset3D
 import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.foundation.material.backgroundMaterial
 import com.pico.spatial.ui.foundation.window.Augment
 import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
 import com.pico.spatial.ui.platform.Material
 import com.pico.spatial.ui.platform.MaterialHighlight
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
-private val DockGold = Color(0xFFE5A00D)
+private val DefaultDockAccent = Color(0xFFE5A00D)
 private val DockInk = Color(0xFF090A0D)
 private val DockGlassBg = Color(0xEC0B0D13)
 private val DockBorderTop = Color(0x38FFFFFF)
@@ -49,17 +52,18 @@ private val DockIdleText = Color(0xFFDCE1EA)
 
 /**
  * Primary spatial navigation dock positioned outside the **top center edge** of the main
- * `WindowContainer` (`z = +16dp`, gap `18dp`), strictly conforming to PICO OS 6 Design Guidelines:
+ * `WindowContainer` (`z = +16dp`, gap `18dp`), conforming to PICO OS 6 Design Guidelines:
  * - Primary app navigation (`TabBar` placement) sits above the main window, leaving the bottom edge
  *   unobstructed for PICO OS system drag handles and secondary windows.
- * - Uses native `Augment` + dark smoked glass (`Material.Thick` + deep obsidian tint + subtle 1dp
- *   luminous border) instead of the bright light-gray system Toolbar shell.
- * - Draws crisp unified-stroke vector icons for each primary section alongside medium-weight CJK
- *   labels (`14sp`, per PICO OS 6 CJK typesetting rules) and live activity badges.
+ * - Uses native `Augment` + dark smoked glass (`Material.Thick` + deep translucent tint + subtle 1dp
+ *   luminous border) for high contrast in spatial dark themes.
+ * - Draws crisp unified-stroke vector icons for each primary section alongside medium-weight labels
+ *   (`14sp`) and live activity badges.
  */
 @Composable
 internal fun PicoSpatialTopNavigationDock(
     items: List<SpatialToolbarItem>,
+    accentColor: Color = DefaultDockAccent,
     onSelect: (String) -> Unit,
 ) {
     if (items.isEmpty()) return
@@ -90,7 +94,11 @@ internal fun PicoSpatialTopNavigationDock(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             for (item in items) {
-                SpatialDockNavButton(item = item, onClick = { onSelect(item.id) })
+                SpatialDockNavButton(
+                    item = item,
+                    accentColor = accentColor,
+                    onClick = { onSelect(item.id) },
+                )
             }
         }
     }
@@ -99,10 +107,11 @@ internal fun PicoSpatialTopNavigationDock(
 @Composable
 private fun SpatialDockNavButton(
     item: SpatialToolbarItem,
+    accentColor: Color,
     onClick: () -> Unit,
 ) {
     val pill = RoundedCornerShape(999.dp)
-    val bg = if (item.selected) DockGold else DockIdleItemBg
+    val bg = if (item.selected) accentColor else DockIdleItemBg
     val fg = if (item.selected) DockInk else DockIdleText
 
     Row(
@@ -128,8 +137,8 @@ private fun SpatialDockNavButton(
             fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Medium,
         )
         if (!item.badge.isNullOrBlank()) {
-            val badgeBg = if (item.selected) Color(0x2E090A0D) else Color(0x30E5A00D)
-            val badgeFg = if (item.selected) DockInk else Color(0xFFF6C65B)
+            val badgeBg = if (item.selected) Color(0x2E090A0D) else accentColor.copy(alpha = 0.20f)
+            val badgeFg = if (item.selected) DockInk else lerp(accentColor, Color.White, 0.28f)
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
@@ -149,14 +158,14 @@ private fun SpatialDockNavButton(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(if (item.selected) DockInk else DockGold),
+                    .background(if (item.selected) DockInk else accentColor),
             )
         }
     }
 }
 
 /**
- * Crisp geometric vector icons drawn at native resolution (consistent 1.8dp stroke, rounded caps).
+ * Crisp geometric vector icons drawn at native resolution (consistent ~1.8dp stroke, rounded caps).
  */
 @Composable
 private fun SpatialDockIcon(
@@ -169,11 +178,12 @@ private fun SpatialDockIcon(
         val w = size.width
         val h = size.height
         val stroke = Stroke(width = w * 0.105f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val boldStroke = Stroke(width = w * 0.13f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         val style = if (selected) Fill else stroke
 
         when (iconKey.lowercase()) {
             "library", "grid" -> {
-                // 2x2 rounded cinema library grid
+                // 2x2 rounded grid
                 val gap = w * 0.14f
                 val cell = (w - gap * 3f) / 2f
                 val cr = CornerRadius(cell * 0.28f, cell * 0.28f)
@@ -187,7 +197,7 @@ private fun SpatialDockIcon(
                 drawRoundRect(tint, Offset(x1, y1), Size(cell, cell), cr, style = style)
             }
             "random", "recommend", "spark" -> {
-                // Four-point cinema sparkle star
+                // Four-point sparkle star
                 val path = Path().apply {
                     moveTo(w * 0.50f, h * 0.08f)
                     quadraticTo(w * 0.54f, h * 0.46f, w * 0.92f, h * 0.50f)
@@ -227,6 +237,96 @@ private fun SpatialDockIcon(
                     lineTo(w * 0.82f, h * 0.72f)
                 }
                 drawPath(tray, tint, style = stroke)
+            }
+            "home" -> {
+                // House roof + walls
+                if (selected) {
+                    val house = Path().apply {
+                        moveTo(w * 0.50f, h * 0.14f)
+                        lineTo(w * 0.86f, h * 0.46f)
+                        lineTo(w * 0.76f, h * 0.46f)
+                        lineTo(w * 0.76f, h * 0.84f)
+                        lineTo(w * 0.24f, h * 0.84f)
+                        lineTo(w * 0.24f, h * 0.46f)
+                        lineTo(w * 0.14f, h * 0.46f)
+                        close()
+                    }
+                    drawPath(house, tint, style = Fill)
+                } else {
+                    val roof = Path().apply {
+                        moveTo(w * 0.14f, h * 0.48f)
+                        lineTo(w * 0.50f, h * 0.16f)
+                        lineTo(w * 0.86f, h * 0.48f)
+                    }
+                    val walls = Path().apply {
+                        moveTo(w * 0.24f, h * 0.44f)
+                        lineTo(w * 0.24f, h * 0.84f)
+                        lineTo(w * 0.76f, h * 0.84f)
+                        lineTo(w * 0.76f, h * 0.44f)
+                    }
+                    drawPath(roof, tint, style = stroke)
+                    drawPath(walls, tint, style = stroke)
+                }
+            }
+            "search" -> {
+                // Magnifying glass lens + handle
+                val s = if (selected) boldStroke else stroke
+                drawCircle(tint, radius = w * 0.27f, center = Offset(w * 0.44f, h * 0.44f), style = s)
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.64f, h * 0.64f),
+                    end = Offset(w * 0.86f, h * 0.86f),
+                    strokeWidth = s.width,
+                    cap = StrokeCap.Round,
+                )
+            }
+            "play", "video" -> {
+                // Play triangle
+                val tri = Path().apply {
+                    moveTo(w * 0.28f, h * 0.18f)
+                    lineTo(w * 0.82f, h * 0.50f)
+                    lineTo(w * 0.28f, h * 0.82f)
+                    close()
+                }
+                drawPath(tri, tint, style = style)
+            }
+            "star", "favorite" -> {
+                // Five-point star
+                val cx = w * 0.50f
+                val cy = h * 0.52f
+                val outerR = w * 0.41f
+                val innerR = w * 0.18f
+                val star = Path().apply {
+                    for (i in 0 until 10) {
+                        val r = if (i % 2 == 0) outerR else innerR
+                        val angle = (-90.0 + i * 36.0) * PI / 180.0
+                        val px = cx + (r * cos(angle)).toFloat()
+                        val py = cy + (r * sin(angle)).toFloat()
+                        if (i == 0) moveTo(px, py) else lineTo(px, py)
+                    }
+                    close()
+                }
+                drawPath(star, tint, style = style)
+            }
+            "settings" -> {
+                // Gear ring + 8 radial teeth + center bore
+                val cx = w * 0.50f
+                val cy = h * 0.50f
+                val s = if (selected) boldStroke else stroke
+                drawCircle(tint, radius = w * 0.27f, center = Offset(cx, cy), style = s)
+                drawCircle(tint, radius = w * 0.10f, center = Offset(cx, cy), style = if (selected) Fill else stroke)
+                for (i in 0 until 8) {
+                    val angle = i * 45.0 * PI / 180.0
+                    val cosA = cos(angle).toFloat()
+                    val sinA = sin(angle).toFloat()
+                    drawLine(
+                        color = tint,
+                        start = Offset(cx + w * 0.30f * cosA, cy + h * 0.30f * sinA),
+                        end = Offset(cx + w * 0.43f * cosA, cy + h * 0.43f * sinA),
+                        strokeWidth = s.width,
+                        cap = StrokeCap.Round,
+                    )
+                }
             }
             else -> {
                 // User profile silhouette ("mine" / default)

@@ -36,9 +36,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -58,9 +61,14 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -271,6 +279,69 @@ fun computeUnclippedChildOutsetDp(
 }
 
 /**
+ * Result of resolving a node's background fill on a frosted-glass spatial window.
+ */
+internal data class GlassBackgroundResolution(
+    val color: Color?,
+    val nextGlassRootTinted: Boolean,
+)
+
+/**
+ * Resolves the background color for a node in a frosted-glass spatial window.
+ *
+ * Only the outermost dark opaque full-window wrapper receives the calibrated smoked-glass tint
+ * (`alpha = 0.84f`) so the system frosted glass material (`enableMaterialBackground = true`) stays
+ * subtly visible with high text contrast. Nested full-window dark wrappers on the same base chain
+ * (`glassRootTinted == true`) skip duplicate background fills so stacked wrappers never multiply
+ * into solid black. Non-frosted stacked overlays (e.g. full-screen route transitions where
+ * `isFullWindowWrapper == false`) keep their 100% opaque fill so lower tabs never bleed through.
+ */
+internal fun resolveFrostedGlassBackground(
+    rawBg: Int,
+    isFullWindowWrapper: Boolean,
+    glassRootTinted: Boolean,
+): GlassBackgroundResolution {
+    if ((rawBg ushr 24) == 0) {
+        return GlassBackgroundResolution(color = null, nextGlassRootTinted = glassRootTinted)
+    }
+    val r = (rawBg ushr 16) and 0xFF
+    val g = (rawBg ushr 8) and 0xFF
+    val b = rawBg and 0xFF
+    val isDarkOpaque = (rawBg ushr 24) >= 0xE8 && r <= 0x2C && g <= 0x30 && b <= 0x3C
+    if (isFullWindowWrapper && isDarkOpaque) {
+        return if (!glassRootTinted) {
+            GlassBackgroundResolution(
+                color = Color(rawBg).copy(alpha = 0.84f),
+                nextGlassRootTinted = true,
+            )
+        } else {
+            GlassBackgroundResolution(
+                color = null,
+                nextGlassRootTinted = true,
+            )
+        }
+    }
+    return GlassBackgroundResolution(
+        color = Color(rawBg),
+        nextGlassRootTinted = glassRootTinted,
+    )
+}
+
+/**
+ * Resolves the native Compose `SemanticsProperties.Text` string for a canvas-drawn text node.
+ * Returns `null` when pointer/accessibility is blocked or an explicit `accessibilityLabel` is set.
+ */
+internal fun resolveTextSemanticsContent(
+    rawText: String?,
+    pointerEventsBlocked: Boolean,
+    explicitAccessibilityLabel: String?,
+): String? {
+    if (pointerEventsBlocked) return null
+    if (!explicitAccessibilityLabel.isNullOrEmpty()) return null
+    return rawText?.takeIf { it.isNotEmpty() }
+}
+
+/**
  * Renders an NSH window root (`rootNodeId`) natively in Jetpack Compose, reporting live window
  * bounds back to Taffy (`Native.resize` / `Native.rootSize`), hosting full-window `WindowRole.POPUP`
  * overlays owned by this window in exact parent coordinates, and delegating spatial decorations
@@ -335,7 +406,7 @@ fun NshWindowRootSurface(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun ComposeNodeSubtree(
     session: ComposeEngineSession,
@@ -345,6 +416,7 @@ fun ComposeNodeSubtree(
     windowWidthDp: Float = 0f,
     windowHeightDp: Float = 0f,
     pointerEventsBlocked: Boolean = false,
+    glassRootTinted: Boolean = false,
 ) {
     val style = node.style
     if (style?.hidden == true) {
@@ -460,9 +532,10 @@ fun ComposeNodeSubtree(
         mod = mod.clip(RectangleShape)
     }
 
-    // Background fill: on a frosted-glass spatial window, only the base root wrapper chain uses
-    // high-contrast smoked glass (93% opacity) so underlying tabs NEVER ghost through stacked
-    // full-screen route overlays (such as History, Settings, About, or Source Dashboard).
+    // Background fill: on a frosted-glass spatial window, only the outermost dark full-window root
+    // wrapper applies a single calibrated smoked-glass tint (84% opacity); nested full-window dark
+    // wrappers on the same base chain skip duplicate fills so they never stack into solid black,
+    // while non-frosted overlay siblings (e.g., RouteTransition pages) stay 100% opaque.
     val isFullWindowWrapper = isFrostedGlassWindow && (
         isWindowRoot || (
             windowWidthDp > 0f && windowHeightDp > 0f &&
@@ -471,18 +544,15 @@ fun ComposeNodeSubtree(
             )
         )
     val rawBg = if (anim.has(7)) anim.fillArgb else (style?.backgroundArgb ?: 0)
-    if ((rawBg ushr 24) != 0) {
-        val r = (rawBg ushr 16) and 0xFF
-        val g = (rawBg ushr 8) and 0xFF
-        val b = rawBg and 0xFF
-        val isDarkOpaque = (rawBg ushr 24) >= 0xE8 && r <= 0x2C && g <= 0x30 && b <= 0x3C
-        val bgColor = if (isFullWindowWrapper && isDarkOpaque) {
-            Color(rawBg).copy(alpha = 0.93f)
-        } else {
-            Color(rawBg)
-        }
-        mod = mod.background(bgColor, shape)
+    val bgResolution = resolveFrostedGlassBackground(
+        rawBg = rawBg,
+        isFullWindowWrapper = isFullWindowWrapper,
+        glassRootTinted = glassRootTinted,
+    )
+    if (bgResolution.color != null) {
+        mod = mod.background(bgResolution.color, shape)
     }
+    val nextGlassRootTinted = bgResolution.nextGlassRootTinted
 
     // Subtle 1dp spatial glass hairline rim on frosted-glass window roots (matches PICO OS 6 32dp window radius)
     if (isWindowRoot && isFrostedGlassWindow) {
@@ -512,13 +582,19 @@ fun ComposeNodeSubtree(
         mod = mod.border(bw.dp, Color(bc), shape)
     }
 
-    // Accessibility & test tags
-    val a11yLabel = node.accessibilityLabelOverride ?: node.viewProps?.accessibilityLabel
-    if (!a11yLabel.isNullOrEmpty()) {
-        mod = mod.semantics { contentDescription = a11yLabel }
-    }
-    node.testId?.takeIf { it.isNotEmpty() }?.let { tag ->
-        mod = mod.testTag(tag)
+    // Accessibility & test tags (strictly isolated when pointerEvents == NONE or ancestor blocks pointers
+    // so obscured background tabs never leak into Android / PICO OS 6 accessibility or ray trees)
+    val a11yBlocked = pointerEventsBlocked || peMode == PointerEventsMode.NONE
+    if (peMode == PointerEventsMode.NONE) {
+        mod = mod.clearAndSetSemantics { hideFromAccessibility() }
+    } else if (!a11yBlocked) {
+        val a11yLabel = node.accessibilityLabelOverride ?: node.viewProps?.accessibilityLabel
+        if (!a11yLabel.isNullOrEmpty()) {
+            mod = mod.semantics { contentDescription = a11yLabel }
+        }
+        node.testId?.takeIf { it.isNotEmpty() }?.let { tag ->
+            mod = mod.testTag(tag)
+        }
     }
 
     // Hover event forwarding (`MOUSE_ENTER = 51`, `MOUSE_LEAVE = 52`, `STATE_HOVERED = 2`, used by
@@ -786,12 +862,21 @@ fun ComposeNodeSubtree(
     }
 
     when (node.kind) {
-        NodeKinds.TEXT -> RenderTextNode(session, node, mod, childrenBlockPointer)
-        NodeKinds.IMAGE -> RenderImageNode(session, node, mod, childrenBlockPointer)
+        NodeKinds.TEXT -> RenderTextNode(session, node, mod, childrenBlockPointer, selfA11yBlocked = a11yBlocked)
+        NodeKinds.IMAGE -> RenderImageNode(session, node, mod, childrenBlockPointer, selfA11yBlocked = a11yBlocked)
         NodeKinds.CANVAS -> RenderCanvasNode(session, node, mod, childrenBlockPointer)
         NodeKinds.SCROLL -> RenderScrollNode(session, node, mod, childrenBlockPointer)
-        NodeKinds.INPUT -> RenderInputNode(session, node, mod)
-        NodeKinds.STACK -> RenderStackNode(session, node, mod, isFrostedGlassWindow, windowWidthDp, windowHeightDp, childrenBlockPointer)
+        NodeKinds.INPUT -> RenderInputNode(session, node, mod, pointerEventsBlocked = a11yBlocked)
+        NodeKinds.STACK -> RenderStackNode(
+            session = session,
+            node = node,
+            modifier = mod,
+            isFrostedGlassWindow = isFrostedGlassWindow,
+            windowWidthDp = windowWidthDp,
+            windowHeightDp = windowHeightDp,
+            pointerEventsBlocked = childrenBlockPointer,
+            glassRootTinted = nextGlassRootTinted,
+        )
         NodeKinds.COMPONENT -> RenderComponentNode(session, node, mod, !selfAcceptsPointer || childrenBlockPointer)
         else -> RenderBoxChildren(
             session = session,
@@ -803,6 +888,7 @@ fun ComposeNodeSubtree(
             pointerEventsBlocked = childrenBlockPointer,
             contentOffsetXDp = childOutset.leftDp,
             contentOffsetYDp = childOutset.topDp,
+            glassRootTinted = nextGlassRootTinted,
         )
     }
 }
@@ -822,6 +908,7 @@ private fun RenderBoxChildren(
     pointerEventsBlocked: Boolean = false,
     contentOffsetXDp: Float = 0f,
     contentOffsetYDp: Float = 0f,
+    glassRootTinted: Boolean = false,
 ) {
     val childIds = node.children.toList()
     if (childIds.isEmpty()) {
@@ -847,13 +934,15 @@ private fun RenderBoxChildren(
                     // Only the primary base child (idx == 0) inherits smoked glass translucency;
                     // stacked overlay siblings (idx > 0, e.g., RouteTransition pages) render 100%
                     // opaque so lower screens never bleed through.
+                    val inheritGlass = propagateGlassBackdrop && idx == 0
                     ComposeNodeSubtree(
                         session = session,
                         node = child,
-                        isFrostedGlassWindow = propagateGlassBackdrop && idx == 0,
+                        isFrostedGlassWindow = inheritGlass,
                         windowWidthDp = windowWidthDp,
                         windowHeightDp = windowHeightDp,
                         pointerEventsBlocked = pointerEventsBlocked,
+                        glassRootTinted = if (inheritGlass) glassRootTinted else false,
                     )
                 }
             }
@@ -947,13 +1036,25 @@ private fun RenderTextNode(
     node: NodeState,
     modifier: Modifier,
     pointerEventsBlocked: Boolean = false,
+    selfA11yBlocked: Boolean = pointerEventsBlocked,
 ) {
     val textData = node.text
     val density = LocalDensity.current.density
     val anim = node.animated
-    Box(modifier = modifier) {
-        if (textData != null && textData.layout is Layout) {
-            val androidLayout = textData.layout
+    val androidLayout = textData?.layout as? Layout
+    val explicitA11yLabel = node.accessibilityLabelOverride ?: node.viewProps?.accessibilityLabel
+    val semanticText = resolveTextSemanticsContent(
+        rawText = androidLayout?.text?.toString(),
+        pointerEventsBlocked = selfA11yBlocked,
+        explicitAccessibilityLabel = explicitA11yLabel,
+    )
+    val textModifier = if (semanticText != null) {
+        modifier.semantics { text = AnnotatedString(semanticText) }
+    } else {
+        modifier
+    }
+    Box(modifier = textModifier) {
+        if (textData != null && androidLayout != null) {
             val overrideColor = when {
                 anim.has(12) -> anim.textColorArgb
                 textData.hasUniformColor -> textData.uniformColorArgb
@@ -984,6 +1085,7 @@ private fun RenderImageNode(
     node: NodeState,
     modifier: Modifier,
     pointerEventsBlocked: Boolean = false,
+    selfA11yBlocked: Boolean = pointerEventsBlocked,
 ) {
     val img = node.image
     val uri = img?.uri
@@ -1037,7 +1139,7 @@ private fun RenderImageNode(
         if (bmp != null) {
             Image(
                 bitmap = bmp,
-                contentDescription = node.viewProps?.accessibilityLabel,
+                contentDescription = if (selfA11yBlocked) null else (node.accessibilityLabelOverride ?: node.viewProps?.accessibilityLabel),
                 contentScale = scale,
                 colorFilter = tintFilter,
                 modifier = Modifier.fillMaxSize(),
@@ -1153,14 +1255,43 @@ private fun RenderInputNode(
     session: ComposeEngineSession,
     node: NodeState,
     modifier: Modifier,
+    pointerEventsBlocked: Boolean = false,
 ) {
     val cfg = node.inputConfig
     var localText by remember(node.id) { mutableStateOf(node.inputValue) }
     var editCounter by remember(node.id) { mutableStateOf(node.inputEventCount) }
+    val focusRequester = remember(node.id) { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    var autoFocused by remember(node.id) { mutableStateOf(false) }
 
     LaunchedEffect(node.inputValue, node.inputEventCount) {
         if (node.inputEventCount >= editCounter && node.inputValue != localText) {
             localText = node.inputValue
+        }
+    }
+
+    LaunchedEffect(node.id, cfg?.autoFocus) {
+        if (cfg?.autoFocus == true && !autoFocused && !pointerEventsBlocked) {
+            autoFocused = true
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    val focusTrigger = node.focusTrigger
+    var appliedFocusTrigger by remember(node.id) { mutableIntStateOf(0) }
+    LaunchedEffect(node.id, focusTrigger) {
+        if (focusTrigger != 0 && focusTrigger != appliedFocusTrigger) {
+            appliedFocusTrigger = focusTrigger
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    val blurTrigger = node.blurTrigger
+    var appliedBlurTrigger by remember(node.id) { mutableIntStateOf(0) }
+    LaunchedEffect(node.id, blurTrigger) {
+        if (blurTrigger != 0 && blurTrigger != appliedBlurTrigger) {
+            appliedBlurTrigger = blurTrigger
+            runCatching { focusManager.clearFocus() }
         }
     }
 
@@ -1180,7 +1311,7 @@ private fun RenderInputNode(
             editCounter += 1
             SpatialJniBridge.dispatchChangeText(session.nshView, node.id, limited, editCounter)
         },
-        enabled = cfg?.editable ?: true,
+        enabled = (cfg?.editable ?: true) && !pointerEventsBlocked,
         singleLine = !(cfg?.multiline ?: false),
         textStyle = TextStyle(
             color = textColor,
@@ -1204,10 +1335,12 @@ private fun RenderInputNode(
                 )
             }
         ),
-        modifier = modifier.onFocusChanged { st ->
-            val kind = if (st.isFocused) SpatialJniBridge.EVENT_FOCUS else SpatialJniBridge.EVENT_BLUR
-            SpatialJniBridge.dispatchEvent(session.nshView, node.id, kind, 0f, 0f, 0)
-        },
+        modifier = modifier
+            .focusRequester(focusRequester)
+            .onFocusChanged { st ->
+                val kind = if (st.isFocused) SpatialJniBridge.EVENT_FOCUS else SpatialJniBridge.EVENT_BLUR
+                SpatialJniBridge.dispatchEvent(session.nshView, node.id, kind, 0f, 0f, 0)
+            },
         decorationBox = { inner ->
             Box(modifier = Modifier.fillMaxSize()) {
                 if (localText.isEmpty() && !cfg?.placeholder.isNullOrEmpty()) {
@@ -1233,6 +1366,7 @@ private fun RenderStackNode(
     windowWidthDp: Float = 0f,
     windowHeightDp: Float = 0f,
     pointerEventsBlocked: Boolean = false,
+    glassRootTinted: Boolean = false,
 ) {
     val screens = node.children.toList()
     Box(modifier = modifier) {
@@ -1249,6 +1383,7 @@ private fun RenderStackNode(
                         windowWidthDp = windowWidthDp,
                         windowHeightDp = windowHeightDp,
                         pointerEventsBlocked = pointerEventsBlocked,
+                        glassRootTinted = glassRootTinted,
                     )
                 }
             }

@@ -123,6 +123,8 @@ class NodeState(
     var inputConfig by mutableStateOf<DecodedInputConfig?>(null)
     var inputValue by mutableStateOf("")
     var inputEventCount by mutableIntStateOf(0)
+    var focusTrigger by mutableIntStateOf(0)
+    var blurTrigger by mutableIntStateOf(0)
 
     // Registered Component state (`NshComponent` or Compose Spatial component)
     var componentName by mutableStateOf<String?>(null)

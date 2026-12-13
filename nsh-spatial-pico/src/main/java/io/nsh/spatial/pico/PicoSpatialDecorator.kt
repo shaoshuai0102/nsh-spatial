@@ -41,7 +41,8 @@ internal data class SpatialHoverSpec(
  *   text/row buttons a soft `10dp` rounded halo instead of an unclipped sharp rectangle;
  * - Applies grouped tactile `1.06x` gaze scale on compact buttons/chips/pills while keeping
  *   single-layer rounded highlight (`1.0x`) on larger poster cards and multi-line captions, and
- *   skipping tiny (`< 20dp`) or full-window (`> 640x480dp`) backdrops.
+ *   skipping tiny (`< 20dp`), full-window (`> 640x480dp`), or large backdrop/sheet overlays
+ *   (`>= 500x420dp`, while preserving 16:9 detail cover cards like `592x333dp`).
  */
 internal fun resolveSpatialHoverSpec(
     widthDp: Float,
@@ -55,6 +56,7 @@ internal fun resolveSpatialHoverSpec(
     if (nativeId == PicoSpatialDecorator.HOVER_NONE_ID) return null
     if (widthDp < 20f || heightDp < 20f) return null
     if (widthDp > 640f && heightDp > 480f) return null
+    if (widthDp >= 500f && heightDp >= 420f) return null
 
     val sanitized = sanitizeCornerRadiiDp(cornerRadiiDp, widthDp, heightDp)
     val bgAlpha = (backgroundArgb ushr 24) and 0xFF

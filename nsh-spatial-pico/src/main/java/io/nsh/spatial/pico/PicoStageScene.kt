@@ -72,7 +72,7 @@ import kotlin.math.sin
 private const val STAGE_TAG = "PicoStageScene"
 private const val EYE_HEIGHT_M = 1.5f
 
-// NASSAV dark theater palette — calibrated for PICO OS 6 dark environments (no harsh neon blocks)
+// Dark theater palette — calibrated for PICO OS 6 dark environments (no harsh neon blocks)
 private val StageGold = Color(0xFFE5A00D)
 private val StageInk = Color(0xFF090A0D)
 private val StageGlassBg = Color(0xEC0C0E14)

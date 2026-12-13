@@ -64,7 +64,20 @@ data class SpatialToolbarItem(
     val dotBadge: Boolean = false,
 )
 
-private fun nassavDarkPicoColorScheme(): ColorScheme = defaultColorScheme(
+/**
+ * Theme configuration for a PICO OS 6 spatial NSH application.
+ */
+data class PicoSpatialThemeConfig(
+    val accentColor: Color = Color(0xFFE5A00D),
+    val colorScheme: ColorScheme = defaultSpatialDarkColorScheme(accentColor = accentColor),
+)
+
+/**
+ * Default dark spatial [ColorScheme] calibrated for PICO OS 6 frosted-glass windows and theater stages.
+ */
+fun defaultSpatialDarkColorScheme(
+    accentColor: Color = Color(0xFFE5A00D),
+): ColorScheme = defaultColorScheme(
     fillPrimary = Color(0xFF1A1E28),
     fillSecondary = Color(0xFF12151E),
     fillTertiary = Color(0xFF0C0E14),
@@ -79,7 +92,7 @@ private fun nassavDarkPicoColorScheme(): ColorScheme = defaultColorScheme(
     error = Color(0xFFE54848),
     alert = Color(0xFFFFB84D),
     passable = Color(0xFF39C984),
-    interaction = Color(0xFFE5A00D),
+    interaction = accentColor,
     dividerLine = Color(0x29FFFFFF),
 )
 
@@ -143,8 +156,7 @@ class PicoSpatialRuntime(
                 when (descriptor.role) {
                     WindowRole.SECONDARY -> {
                         // Keep a single clean side-by-side secondary slot at Placement.right(56dp):
-                        // dismiss any stale secondary window with a different key (e.g. switching
-                        // between Library `detail` and Explore `explore-detail`) so two glass
+                        // dismiss any stale secondary window with a different key so two glass
                         // panels never overlap at the same 3D spatial pose.
                         val staleSiblings = session.windowHost.activeWindows.filter {
                             it.role == WindowRole.SECONDARY && it.windowKey != descriptor.windowKey
@@ -418,9 +430,11 @@ class PicoSpatialRuntime(
  *
  * Call inside `Application.onCreate()` via `launch { mountNshSpatialApp(runtime) }`.
  */
-fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
-    val darkScheme = nassavDarkPicoColorScheme()
-
+@JvmOverloads
+fun SpatialAppScope.mountNshSpatialApp(
+    runtime: PicoSpatialRuntime,
+    colorScheme: ColorScheme = defaultSpatialDarkColorScheme(),
+) {
     // 1. Primary Frosted-Glass Planar Window (`ROOT_ID = 1`) + Top-Edge Smoked-Glass Spatial Dock
     DefaultWindowContainer {
         val rootModifier = Modifier
@@ -431,7 +445,7 @@ fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
             runtime.attachNavigator(navigator)
         }
         CompositionLocalProvider(LocalSpatialDecorator provides PicoSpatialDecorator) {
-            PicoTheme(colorScheme = darkScheme) {
+            PicoTheme(colorScheme = colorScheme) {
                 Box(modifier = rootModifier) {
                     NshWindowRootSurface(
                         session = runtime.session,
@@ -443,6 +457,7 @@ fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
                     if (runtime.toolbarItems.isNotEmpty() && !runtime.stageController.isStageActive) {
                         PicoSpatialTopNavigationDock(
                             items = runtime.toolbarItems.toList(),
+                            accentColor = colorScheme.interaction,
                             onSelect = { id ->
                                 runtime.session.nshView.send(
                                     "spatial.toolbar.select",
@@ -488,7 +503,7 @@ fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
         }
     }
 
-    // 2. Side-by-Side Secondary Frosted-Glass Windows (`detail` / `explore-detail`)
+    // 2. Side-by-Side Secondary Frosted-Glass Windows (`<SpatialWindow role="secondary" />`)
     // Placed 56dp to the right of the primary window at matching 780dp height (620×780 ergonomic
     // inspector proportions) with an always-visible system drag caption bar (`CaptionBarType.Default`).
     WindowContainer(
@@ -516,7 +531,7 @@ fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
             runtime = runtime,
             windowKey = windowKey,
             frostedGlass = true,
-            darkScheme = darkScheme,
+            colorScheme = colorScheme,
         )
     }
 
@@ -539,7 +554,7 @@ fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
             runtime = runtime,
             windowKey = windowKey,
             frostedGlass = false,
-            darkScheme = darkScheme,
+            colorScheme = colorScheme,
         )
     }
 
@@ -550,18 +565,26 @@ fun SpatialAppScope.mountNshSpatialApp(runtime: PicoSpatialRuntime) {
         immersion = createStageImmersion(95, 20, 100),
         brightness = Brightness.Dark,
     ) {
-        PicoTheme(colorScheme = darkScheme) {
+        PicoTheme(colorScheme = colorScheme) {
             ImmersiveVideoStageScene(runtime = runtime)
         }
     }
 }
+
+/**
+ * Convenience overload mounting an NSH spatial app with a [PicoSpatialThemeConfig].
+ */
+fun SpatialAppScope.mountNshSpatialApp(
+    runtime: PicoSpatialRuntime,
+    theme: PicoSpatialThemeConfig,
+) = mountNshSpatialApp(runtime = runtime, colorScheme = theme.colorScheme)
 
 @Composable
 private fun WindowContainerConstraintsScope.SecondarySpatialWindowContent(
     runtime: PicoSpatialRuntime,
     windowKey: String?,
     frostedGlass: Boolean,
-    darkScheme: ColorScheme,
+    colorScheme: ColorScheme,
 ) {
     val rootModifier = Modifier
         .windowConstraints(minWidth = 480.dp, minHeight = 460.dp)
@@ -614,7 +637,7 @@ private fun WindowContainerConstraintsScope.SecondarySpatialWindowContent(
             }
         }
         CompositionLocalProvider(LocalSpatialDecorator provides PicoSpatialDecorator) {
-            PicoTheme(colorScheme = darkScheme) {
+            PicoTheme(colorScheme = colorScheme) {
                 Box(modifier = rootModifier) {
                     NshWindowRootSurface(
                         session = runtime.session,

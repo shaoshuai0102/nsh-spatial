@@ -108,4 +108,40 @@ class PicoSpatialHoverPolicyTest {
             )
         )
     }
+
+    @Test
+    fun `skips secondary-window full-panel modal backdrops while preserving 16-by-9 detail cover cards`() {
+        // 620x780dp ModalPopup / ContentBottomSheet backdrop inside a secondary inspector window
+        // must NOT receive a hover highlight that flashes the entire window white.
+        assertNull(
+            resolveSpatialHoverSpec(
+                widthDp = 620f,
+                heightDp = 780f,
+                cornerRadiiDp = null,
+                maxCornerRadiusDp = 0f,
+                backgroundArgb = 0x99000000.toInt(),
+            )
+        )
+        assertNull(
+            resolveSpatialHoverSpec(
+                widthDp = 500f,
+                heightDp = 420f,
+                cornerRadiiDp = null,
+                maxCornerRadiusDp = 0f,
+                backgroundArgb = 0x80000000.toInt(),
+            )
+        )
+
+        // 592x333dp 16:9 detail cover card inside a 620dp secondary window still keeps rounded hover (scale 1.0x)
+        val detailCover = resolveSpatialHoverSpec(
+            widthDp = 592f,
+            heightDp = 333f,
+            cornerRadiiDp = floatArrayOf(12f, 12f, 12f, 12f),
+            maxCornerRadiusDp = 12f,
+            backgroundArgb = 0xFF141720.toInt(),
+        )
+        assertNotNull(detailCover)
+        assertEquals(1f, detailCover!!.hoverScale, 0.0001f)
+        assertEquals(12f, detailCover.radiiDp[0], 0.001f)
+    }
 }

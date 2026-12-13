@@ -124,12 +124,18 @@ class ComposeEngineSession(
 
     init {
         tree.onCommandCallback = { cmd ->
-            if (cmd is DecodedCommand.ComponentCommand) {
-                val instance = legacyComponentInstances[cmd.id]
-                if (instance != null) {
-                    val args = cmd.argsJson?.let { SpatialJniBridge.parseJson(it) }
-                    instance.command(cmd.name, args)
+            when (cmd) {
+                is DecodedCommand.ComponentCommand -> {
+                    val instance = legacyComponentInstances[cmd.id]
+                    if (instance != null) {
+                        val args = cmd.argsJson?.let { SpatialJniBridge.parseJson(it) }
+                        instance.command(cmd.name, args)
+                    }
                 }
+                is DecodedCommand.Focus, is DecodedCommand.Blur -> {
+                    applyFocusBlurCommand(tree, cmd)
+                }
+                else -> {}
             }
             onCommand?.invoke(cmd)
         }
@@ -232,5 +238,13 @@ class ComposeEngineSession(
         touchOwnership.clear()
         destroyAllLegacyComponents()
         nshView.destroy()
+    }
+}
+
+internal fun applyFocusBlurCommand(tree: NodeTree, cmd: DecodedCommand) {
+    when (cmd) {
+        is DecodedCommand.Focus -> tree.get(cmd.id)?.let { it.focusTrigger++ }
+        is DecodedCommand.Blur -> tree.get(cmd.id)?.let { it.blurTrigger++ }
+        else -> {}
     }
 }

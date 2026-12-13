@@ -17,9 +17,12 @@ import com.longbridge.nsh.compose.render.AncestorScrollAxes
 import com.longbridge.nsh.compose.render.ChildOutsetDp
 import com.longbridge.nsh.compose.render.TouchDragAxis
 import com.longbridge.nsh.compose.render.TouchOwnershipRegistry
+import com.longbridge.nsh.compose.render.applyFocusBlurCommand
 import com.longbridge.nsh.compose.render.computeUnclippedChildOutsetDp
 import com.longbridge.nsh.compose.render.resolveAncestorScrollAxes
+import com.longbridge.nsh.compose.render.resolveFrostedGlassBackground
 import com.longbridge.nsh.compose.render.resolveLockedTouchAxis
+import com.longbridge.nsh.compose.render.resolveTextSemanticsContent
 import com.longbridge.nsh.compose.render.sanitizeCornerRadiiDp
 import com.longbridge.nsh.compose.render.shouldConsumeClaimedTouch
 import com.longbridge.nsh.compose.tree.NodeFrame
@@ -30,6 +33,7 @@ import com.longbridge.nsh.compose.window.WindowRole
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -431,6 +435,89 @@ class BatchDecoderAndWindowModelTest {
         assertEquals(AncestorScrollAxes(horizontal = false, vertical = false), recAxes)
         assertTrue(shouldConsumeClaimedTouch(TouchDragAxis.HORIZONTAL, recAxes))
         assertTrue(shouldConsumeClaimedTouch(TouchDragAxis.VERTICAL, recAxes))
+    }
+
+    @Test
+    fun `frosted glass tints only outermost dark full-window wrapper and skips nested dark wrappers while keeping overlays opaque`() {
+        val darkBg = 0xFF10131A.toInt()
+        // Outermost dark full-window root wrapper receives single 0.84 alpha smoked-glass tint
+        val outer = resolveFrostedGlassBackground(
+            rawBg = darkBg,
+            isFullWindowWrapper = true,
+            glassRootTinted = false,
+        )
+        assertNotNull(outer.color)
+        assertEquals(0.84f, outer.color!!.alpha, 0.001f)
+        assertTrue(outer.nextGlassRootTinted)
+
+        // Nested full-window Screen / AppShell wrapper on the same base chain skips duplicate fill
+        val nested = resolveFrostedGlassBackground(
+            rawBg = darkBg,
+            isFullWindowWrapper = true,
+            glassRootTinted = outer.nextGlassRootTinted,
+        )
+        assertNull(nested.color)
+        assertTrue(nested.nextGlassRootTinted)
+
+        // Stacked overlay sibling (idx > 0 -> isFrostedGlassWindow = false -> isFullWindowWrapper = false) stays 100% opaque
+        val overlay = resolveFrostedGlassBackground(
+            rawBg = darkBg,
+            isFullWindowWrapper = false,
+            glassRootTinted = false,
+        )
+        assertNotNull(overlay.color)
+        assertEquals(1.0f, overlay.color!!.alpha, 0.001f)
+        assertFalse(overlay.nextGlassRootTinted)
+    }
+
+    @Test
+    fun `text semantics exposes raw text unless pointerEventsBlocked or explicit accessibilityLabel is present`() {
+        assertEquals(
+            "播放",
+            resolveTextSemanticsContent(
+                rawText = "播放",
+                pointerEventsBlocked = false,
+                explicitAccessibilityLabel = null,
+            ),
+        )
+        assertNull(
+            resolveTextSemanticsContent(
+                rawText = "播放",
+                pointerEventsBlocked = true,
+                explicitAccessibilityLabel = null,
+            ),
+        )
+        assertNull(
+            resolveTextSemanticsContent(
+                rawText = "播放",
+                pointerEventsBlocked = false,
+                explicitAccessibilityLabel = "立即播放",
+            ),
+        )
+        assertNull(
+            resolveTextSemanticsContent(
+                rawText = "",
+                pointerEventsBlocked = false,
+                explicitAccessibilityLabel = null,
+            ),
+        )
+    }
+
+    @Test
+    fun `DecodedCommand Focus and Blur increment target input NodeState triggers`() {
+        val tree = NodeTree(AppWindowHost(), jsonParser = { it })
+        tree.onCreate(77, NodeKinds.INPUT)
+        val inputNode = tree.get(77)!!
+        assertEquals(0, inputNode.focusTrigger)
+        assertEquals(0, inputNode.blurTrigger)
+
+        applyFocusBlurCommand(tree, DecodedCommand.Focus(77))
+        assertEquals(1, inputNode.focusTrigger)
+        assertEquals(0, inputNode.blurTrigger)
+
+        applyFocusBlurCommand(tree, DecodedCommand.Blur(77))
+        assertEquals(1, inputNode.focusTrigger)
+        assertEquals(1, inputNode.blurTrigger)
     }
 
     private fun testStyle(id: Int, clipOverflow: Boolean, backgroundArgb: Int): DecodedStyle = DecodedStyle(

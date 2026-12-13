@@ -3,13 +3,23 @@ import { Dialog } from "nsh/base";
 
 export type SpatialWindowRole = "secondary" | "media";
 
-export type SpatialProjectionMode = "cinema_2d" | "vr_180_sbs" | "vr_360_sbs" | "vr_360_mono";
+export type SpatialProjectionMode =
+  | "cinema_2d"
+  | "cinema_3d_sbs"
+  | "cinema_3d_ou"
+  | "vr_180_sbs"
+  | "vr_180_ou"
+  | "vr_360_sbs"
+  | "vr_360_ou"
+  | "vr_360_mono";
 
 export interface SpatialToolbarItem {
   id: string;
   label: string;
   selected?: boolean;
   badge?: string;
+  icon?: string;
+  dotBadge?: boolean;
 }
 
 export interface SpatialStageOptions {
@@ -65,6 +75,10 @@ export function spatialGlassId(style: "thin" | "regular" | "thick" | "thickest" 
 
 export const SPATIAL_NO_HOVER_ID = "nsh:hover:none";
 
+export function spatialNoHoverId(): string {
+  return SPATIAL_NO_HOVER_ID;
+}
+
 /**
  * Progressive multi-window container aligned with NSH's `<Window>` / `<Modal>` model.
  *
@@ -114,8 +128,8 @@ export function SpatialWindow(props: {
 }
 
 /**
- * Updates the native PICO Design floating `Toolbar` ornament anchored outside the bottom center of
- * the primary frosted-glass window. No-ops cleanly on non-spatial hosts.
+ * Updates the native top-edge smoked-glass spatial navigation dock anchored above the primary
+ * frosted-glass window. No-ops cleanly on non-spatial hosts.
  */
 export function setSpatialToolbar(items: SpatialToolbarItem[]): void {
   if (!isSpatialHost()) return;

@@ -73,7 +73,7 @@ internal const val STAGE_PENDING_SEEK_GUARD_MS = 900L
 internal const val STAGE_PENDING_SEEK_SETTLE_TOLERANCE_MS = 1_500f
 
 /**
- * Duration-adaptive horizontal seek window matching NASSAV Android Phone `touchSeekWindowMs`:
+ * Duration-adaptive horizontal seek window for gesture scrubbing:
  * - `< 10 min`: 60s full-span sweep
  * - `10..30 min`: 3 min sweep
  * - `30..120 min`: 6 min sweep
@@ -125,8 +125,8 @@ internal fun formatSignedSeekDelta(deltaMs: Long): String {
 }
 
 /**
- * Observable controller bridging an external media engine (such as NASSAV's `Media3 ExoPlayer` +
- * 1GiB `MediaCacheStore`) to PICO Spatial SDK's Full Space `Stage` (`VideoComponent` +
+ * Observable controller bridging an external media engine (such as `Media3 ExoPlayer`)
+ * to PICO Spatial SDK's Full Space `Stage` (`VideoComponent` +
  * `SurfaceRenderTexture`).
  *
  * Exposes native optical ergonomics surpassing browser fullscreen:
