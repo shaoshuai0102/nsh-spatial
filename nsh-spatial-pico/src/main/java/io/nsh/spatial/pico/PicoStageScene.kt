@@ -232,11 +232,11 @@ internal fun ImmersiveVideoStageScene(runtime: PicoSpatialRuntime) {
     val domeMaterialHolder = remember { arrayOf<UnlitMaterial?>(null) }
     val floorMaterialHolder = remember { arrayOf<UnlitMaterial?>(null) }
 
-    // Guarantee EVERY 2D window (Main + Secondary Detail / Explore Detail) is hidden once Stage is alive!
+    // Guarantee every planar workspace window is hidden once Stage is alive.
     LaunchedEffect(Unit) {
         var attempts = 0
         while (attempts < 24 && ctrl.isStageActive) {
-            val allHidden = runtime.ensureAllWindowsMinimizedForStage()
+            val allHidden = runtime.minimizeAllPlanarWindowsForStage()
             if (allHidden && attempts >= 2) break
             attempts++
             delay(50L)
@@ -292,7 +292,7 @@ internal fun ImmersiveVideoStageScene(runtime: PicoSpatialRuntime) {
     val hudAttachment = attachmentPanelComponent(size = panelSize(920.dp, 540.dp)) {
         StageFloatingHud(
             controller = ctrl,
-            onExitStage = { runtime.closeImmersiveStage() },
+            onExitStage = { runtime.closeImmersiveStageNow() },
         )
     }
 

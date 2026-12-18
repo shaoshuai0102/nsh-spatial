@@ -151,6 +151,7 @@ android {
  * on PICO OS 6 without duplicate-class conflicts).
  */
 dependencies {
+    api(project(":nsh-window-android"))
     api(files(nshRuntimeJar) { builtBy(prepareNshRuntime) })
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.core.ktx)

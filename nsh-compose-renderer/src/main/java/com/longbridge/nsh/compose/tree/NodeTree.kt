@@ -17,6 +17,7 @@ import com.longbridge.nsh.compose.protocol.DecodedText
 import com.longbridge.nsh.compose.protocol.DecodedViewProps
 import com.longbridge.nsh.compose.protocol.NodeKinds
 import com.longbridge.nsh.compose.window.AppWindowHost
+import com.longbridge.nsh.window.WindowRegistry
 
 /**
  * Owns the live reactive node graph and routes secondary roots (`MODAL` / `spatialWindow:*`) to
@@ -263,7 +264,7 @@ class NodeTree(
 
     private fun propagateWindowTagToEnclosingModal(node: NodeState) {
         val tag = listOfNotNull(node.nativeId, node.testId).firstOrNull {
-            it.startsWith(AppWindowHost.WINDOW_PREFIX) || it.startsWith(AppWindowHost.MEDIA_PREFIX)
+            WindowRegistry.isWindowTag(it)
         } ?: return
         var cur: NodeState? = nodes[node.parentId]
         var depth = 0

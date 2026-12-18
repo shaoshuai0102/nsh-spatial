@@ -182,13 +182,19 @@ class NodeState(
             return (trackedStates and 2) != 0
         }
 
-    /** Whether this node listens to press / long-press / hover interactions. */
-    val isInteractive: Boolean
+    /** Whether this node tracks CSS `:active` pressed state (`STATE_PRESSED = 1`). */
+    val wantsPressedState: Boolean
+        get() = (trackedStates and 1) != 0
+
+    /** Whether this node actually subscribes to press / long-press pointer callbacks. */
+    val handlesPress: Boolean
         get() {
             // PRESS=0, LONG_PRESS=1, PRESS_IN=13, PRESS_OUT=14
             val pressMask = (1L shl 0) or (1L shl 1) or (1L shl 13) or (1L shl 14)
-            if ((eventsLow and pressMask) != 0L) return true
-            if ((trackedStates and 3) != 0) return true
-            return viewProps?.accessibilityRole == 1 // Role::Button
+            return (eventsLow and pressMask) != 0L
         }
+
+    /** Whether this node represents an interactive control (for spatial hover decoration & semantics). */
+    val isInteractive: Boolean
+        get() = handlesPress || viewProps?.accessibilityRole == 1 // Role::Button
 }

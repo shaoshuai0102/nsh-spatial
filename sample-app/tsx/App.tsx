@@ -79,12 +79,12 @@ function App() {
 
   const openInspectorWindow = (item: SceneItem) => {
     void host
-      .call("spatial.window.configure", {
+      .call("appWindow.configure", {
         id: "inspector",
         role: "secondary",
         title: item.title,
-        width: 760,
-        height: 620,
+        width: 840,
+        height: 680,
         frostedGlass: true,
       })
       .catch(() => undefined);
@@ -220,17 +220,17 @@ function App() {
         </View>
       </Scroll>
 
-      {/* Independent Secondary PICO WindowContainer promoted automatically via testID/nativeID="nsh:window:inspector" */}
+      {/* Independent Secondary PICO WindowContainer promoted automatically via testID/nativeID="nsh:app-window:inspector" */}
       <Dialog
         open={selectedScene() !== null}
-        testID="nsh:window:inspector"
+        testID="nsh:app-window:inspector"
         animation="fade"
         onCancel={() => selectedScene.set(null)}
         style={{ flex: 1 }}
       >
         <If when={selectedScene()}>
           {(scene) => (
-            <View nativeID="nsh:window:inspector" style={{ flex: 1, padding: 26, backgroundColor: "#0f172a" }}>
+            <View nativeID="nsh:app-window:inspector" style={{ flex: 1, padding: 26, backgroundColor: "#0f172a" }}>
               <Text style={{ color: "#7dd3fc", fontSize: 13, fontWeight: "700" }}>
                 独立空间窗口 (WindowContainer · Side-by-Side)
               </Text>

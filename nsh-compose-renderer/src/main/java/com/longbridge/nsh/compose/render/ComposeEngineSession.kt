@@ -12,6 +12,8 @@ import com.longbridge.nsh.compose.protocol.NshProtocolVersion
 import com.longbridge.nsh.compose.tree.NodeState
 import com.longbridge.nsh.compose.tree.NodeTree
 import com.longbridge.nsh.compose.window.AppWindowHost
+import com.longbridge.nsh.window.WindowDescriptor
+import com.longbridge.nsh.window.WindowRegistry
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -111,6 +113,8 @@ class ComposeEngineSession(
     trace: Boolean = false,
 ) {
     val appContext: Context = context.applicationContext
+    val windowRegistry: WindowRegistry
+        get() = windowHost.registry
     val nshView: NshView = NshView(appContext, trace)
     val tree: NodeTree = NodeTree(windowHost)
     val imageLoader: ComposeImageLoader = ComposeImageLoader { nshView }
@@ -123,6 +127,11 @@ class ComposeEngineSession(
     var onFatalError: ((String) -> Unit)? = null
 
     init {
+        windowRegistry.addListener(object : WindowRegistry.Listener {
+            override fun onSingletonSiblingEvicted(evicted: WindowDescriptor, replacement: WindowDescriptor) {
+                requestCloseWindow(evicted.rootNodeId)
+            }
+        })
         tree.onCommandCallback = { cmd ->
             when (cmd) {
                 is DecodedCommand.ComponentCommand -> {

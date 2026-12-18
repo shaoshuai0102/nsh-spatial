@@ -1,5 +1,6 @@
 package com.longbridge.nsh.compose
 
+import androidx.compose.ui.input.pointer.PointerEventType
 import com.longbridge.nsh.compose.protocol.BatchConsumer
 import com.longbridge.nsh.compose.protocol.BatchDecoder
 import com.longbridge.nsh.compose.protocol.DecodedCommand
@@ -15,13 +16,16 @@ import com.longbridge.nsh.compose.protocol.NodeKinds
 import com.longbridge.nsh.compose.protocol.NshProtocolVersion
 import com.longbridge.nsh.compose.render.AncestorScrollAxes
 import com.longbridge.nsh.compose.render.ChildOutsetDp
+import com.longbridge.nsh.compose.render.NodeInteractionRouting
 import com.longbridge.nsh.compose.render.TouchDragAxis
 import com.longbridge.nsh.compose.render.TouchOwnershipRegistry
 import com.longbridge.nsh.compose.render.applyFocusBlurCommand
 import com.longbridge.nsh.compose.render.computeUnclippedChildOutsetDp
+import com.longbridge.nsh.compose.render.nextPassivePressedState
 import com.longbridge.nsh.compose.render.resolveAncestorScrollAxes
 import com.longbridge.nsh.compose.render.resolveFrostedGlassBackground
 import com.longbridge.nsh.compose.render.resolveLockedTouchAxis
+import com.longbridge.nsh.compose.render.resolveNodeInteractionRouting
 import com.longbridge.nsh.compose.render.resolveTextSemanticsContent
 import com.longbridge.nsh.compose.render.sanitizeCornerRadiiDp
 import com.longbridge.nsh.compose.render.shouldConsumeClaimedTouch
@@ -321,14 +325,14 @@ class BatchDecoderAndWindowModelTest {
         assertEquals(20f, clamped[2], 0.001f)
         assertEquals(20f, clamped[3], 0.001f)
 
-        // Default secondary window uses ergonomic 620x780 inspector proportions and updates live on declareWindowSpec
+        // Default secondary window uses vendor-neutral 960x720 proportions and updates live on declareWindowSpec
         val host = AppWindowHost()
         val modal = NodeState(88, NodeKinds.MODAL)
         host.onModalRootMounted(88, modal, ownerRootId = 1)
         host.onModalPropsUpdated(88, "nsh:window:detail")
         val initial = host.findByKey("detail")!!
-        assertEquals(620f, initial.defaultWidthDp, 0.001f)
-        assertEquals(780f, initial.defaultHeightDp, 0.001f)
+        assertEquals(960f, initial.defaultWidthDp, 0.001f)
+        assertEquals(720f, initial.defaultHeightDp, 0.001f)
 
         host.declareWindowSpec(
             AppWindowHost.WindowSpec(
@@ -518,6 +522,209 @@ class BatchDecoderAndWindowModelTest {
         applyFocusBlurCommand(tree, DecodedCommand.Blur(77))
         assertEquals(1, inputNode.focusTrigger)
         assertEquals(1, inputNode.blurTrigger)
+    }
+
+    @Test
+    fun `pseudo-state flags do not arm press clickables, touch trackers, or spatial hover chrome`() {
+        // 1. Pure `:hover` visual child (`trackedStates = 2`, `eventsLow = 0`): must NEVER steal parent clicks or attach nested PICO chrome
+        val hoverOnly = NodeState(601, NodeKinds.VIEW).apply { trackedStates = 2 }
+        assertFalse(hoverOnly.handlesPress)
+        assertFalse(hoverOnly.isInteractive)
+        assertTrue(hoverOnly.wantsHover)
+        assertFalse(hoverOnly.wantsPressedState)
+        assertEquals(
+            NodeInteractionRouting(
+                attachSpatialHoverChrome = false,
+                attachHoverObserver = true,
+                attachPassivePressObserver = false,
+                attachTouchTracker = false,
+                attachClickable = false,
+            ),
+            resolveNodeInteractionRouting(hoverOnly, selfAcceptsPointer = true),
+        )
+
+        // 2. Pure `:active` visual child (`trackedStates = 1`, `eventsLow = 0`): uses non-consuming passive observer, never combinedClickable
+        val activeOnly = NodeState(602, NodeKinds.VIEW).apply { trackedStates = 1 }
+        assertFalse(activeOnly.handlesPress)
+        assertFalse(activeOnly.isInteractive)
+        assertFalse(activeOnly.wantsHover)
+        assertTrue(activeOnly.wantsPressedState)
+        assertEquals(
+            NodeInteractionRouting(
+                attachSpatialHoverChrome = false,
+                attachHoverObserver = false,
+                attachPassivePressObserver = true,
+                attachTouchTracker = false,
+                attachClickable = false,
+            ),
+            resolveNodeInteractionRouting(activeOnly, selfAcceptsPointer = true),
+        )
+
+        // 3. Combined `:hover` + `:active` visual child (`trackedStates = 3`, `eventsLow = 0`)
+        val hoverAndActive = NodeState(603, NodeKinds.VIEW).apply { trackedStates = 3 }
+        assertFalse(hoverAndActive.handlesPress)
+        assertFalse(hoverAndActive.isInteractive)
+        assertEquals(
+            NodeInteractionRouting(
+                attachSpatialHoverChrome = false,
+                attachHoverObserver = true,
+                attachPassivePressObserver = true,
+                attachTouchTracker = false,
+                attachClickable = false,
+            ),
+            resolveNodeInteractionRouting(hoverAndActive, selfAcceptsPointer = true),
+        )
+
+        // 4. Real pressable button (`EVENT_PRESS = 0` + `trackedStates = 3`): arms clickable & spatial hover, skips redundant passive press observer
+        for (pressBit in intArrayOf(0, 1, 13, 14)) {
+            val pressable = NodeState(610 + pressBit, NodeKinds.VIEW).apply {
+                eventsLow = 1L shl pressBit
+                trackedStates = 3
+            }
+            assertTrue("press bit $pressBit should set handlesPress", pressable.handlesPress)
+            assertTrue("press bit $pressBit should set isInteractive", pressable.isInteractive)
+            assertEquals(
+                NodeInteractionRouting(
+                    attachSpatialHoverChrome = true,
+                    attachHoverObserver = true,
+                    attachPassivePressObserver = false,
+                    attachTouchTracker = true,
+                    attachClickable = true,
+                ),
+                resolveNodeInteractionRouting(pressable, selfAcceptsPointer = true),
+            )
+        }
+
+        // 5. Accessibility Role::Button without press listeners: retains spatial chrome without arming press consumption
+        val a11yButton = NodeState(620, NodeKinds.VIEW).apply {
+            viewProps = DecodedViewProps(
+                id = 620,
+                pointerEvents = 0,
+                hitSlopDp = floatArrayOf(0f, 0f, 0f, 0f),
+                accessible = 1,
+                accessibilityLabel = "Filter",
+                accessibilityHint = null,
+                accessibilityRole = 1,
+                accessibilityState = 0,
+                testId = null,
+                nativeId = null,
+                longPressDelayMs = -1f,
+                focusable = 0,
+            )
+        }
+        assertFalse(a11yButton.handlesPress)
+        assertTrue(a11yButton.isInteractive)
+        assertEquals(
+            NodeInteractionRouting(
+                attachSpatialHoverChrome = true,
+                attachHoverObserver = false,
+                attachPassivePressObserver = false,
+                attachTouchTracker = false,
+                attachClickable = false,
+            ),
+            resolveNodeInteractionRouting(a11yButton, selfAcceptsPointer = true),
+        )
+
+        // 6. Pointer-blocked nodes disable all 5 interaction hooks
+        val blockedButton = NodeState(621, NodeKinds.VIEW).apply {
+            eventsLow = (1L shl 0) or (1L shl 39) or (1L shl 51)
+            trackedStates = 3
+        }
+        assertEquals(
+            NodeInteractionRouting(
+                attachSpatialHoverChrome = false,
+                attachHoverObserver = false,
+                attachPassivePressObserver = false,
+                attachTouchTracker = false,
+                attachClickable = false,
+            ),
+            resolveNodeInteractionRouting(blockedButton, selfAcceptsPointer = false),
+        )
+
+        // 7. Transparent wrapper carrying only `:hover` (`trackedStates = 2`) no longer suppresses unclipped child hit outset
+        val nodes = HashMap<Int, NodeState>()
+        val hoverBand = NodeState(630, NodeKinds.VIEW).apply {
+            frame = NodeFrame(0f, 100f, 400f, 80f)
+            trackedStates = 2
+            children.add(631)
+        }
+        val overflowingChild = NodeState(631, NodeKinds.VIEW).apply {
+            parentId = 630
+            frame = NodeFrame(0f, -20f, 400f, 110f)
+        }
+        nodes[630] = hoverBand
+        nodes[631] = overflowingChild
+        val outset = computeUnclippedChildOutsetDp(nodes, hoverBand)
+        assertEquals(20f, outset.topDp, 0.001f)
+        assertEquals(10f, outset.bottomDp, 0.001f)
+    }
+
+    @Test
+    fun `nextPassivePressedState tracks initial press inside bounds without sticky leaks`() {
+        assertTrue(
+            nextPassivePressedState(
+                currentPressed = false,
+                eventType = PointerEventType.Press,
+                anyPointerPressed = true,
+                withinBounds = true,
+            )
+        )
+        assertFalse(
+            nextPassivePressedState(
+                currentPressed = false,
+                eventType = PointerEventType.Press,
+                anyPointerPressed = false,
+                withinBounds = true,
+            )
+        )
+        assertFalse(
+            nextPassivePressedState(
+                currentPressed = false,
+                eventType = PointerEventType.Press,
+                anyPointerPressed = true,
+                withinBounds = false,
+            )
+        )
+        assertTrue(
+            nextPassivePressedState(
+                currentPressed = true,
+                eventType = PointerEventType.Move,
+                anyPointerPressed = true,
+                withinBounds = true,
+            )
+        )
+        assertFalse(
+            nextPassivePressedState(
+                currentPressed = false,
+                eventType = PointerEventType.Move,
+                anyPointerPressed = true,
+                withinBounds = true,
+            )
+        )
+        assertFalse(
+            nextPassivePressedState(
+                currentPressed = true,
+                eventType = PointerEventType.Move,
+                anyPointerPressed = true,
+                withinBounds = false,
+            )
+        )
+        assertFalse(
+            nextPassivePressedState(
+                currentPressed = true,
+                eventType = PointerEventType.Release,
+                anyPointerPressed = true,
+                withinBounds = true,
+            )
+        )
+        assertFalse(
+            nextPassivePressedState(
+                currentPressed = true,
+                eventType = PointerEventType.Exit,
+                anyPointerPressed = true,
+                withinBounds = true,
+            )
+        )
     }
 
     private fun testStyle(id: Int, clipOverflow: Boolean, backgroundArgb: Int): DecodedStyle = DecodedStyle(

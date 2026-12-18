@@ -23,6 +23,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "nsh-spatial"
+include(":nsh-window-android")
 include(":nsh-compose-renderer")
 include(":nsh-spatial-pico")
 include(":sample-app")

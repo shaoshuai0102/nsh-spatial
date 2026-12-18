@@ -342,6 +342,55 @@ internal fun resolveTextSemanticsContent(
 }
 
 /**
+ * Orthogonal modifier routing for pointer interaction, gaze hover chrome, and CSS pseudo-states:
+ * - Click consumption (`combinedClickable`) and tap tracking bind only when `handlesPress` is true;
+ * - Spatial gaze decoration binds to `isInteractive` (`handlesPress || Role::Button`);
+ * - Pure `:hover` / `:active` visual decorators run via non-consuming `PointerEventPass.Initial`
+ *   observers and never intercept parent presses.
+ */
+internal data class NodeInteractionRouting(
+    val attachSpatialHoverChrome: Boolean,
+    val attachHoverObserver: Boolean,
+    val attachPassivePressObserver: Boolean,
+    val attachTouchTracker: Boolean,
+    val attachClickable: Boolean,
+)
+
+internal fun resolveNodeInteractionRouting(
+    node: NodeState,
+    selfAcceptsPointer: Boolean,
+): NodeInteractionRouting {
+    if (!selfAcceptsPointer) {
+        return NodeInteractionRouting(
+            attachSpatialHoverChrome = false,
+            attachHoverObserver = false,
+            attachPassivePressObserver = false,
+            attachTouchTracker = false,
+            attachClickable = false,
+        )
+    }
+    return NodeInteractionRouting(
+        attachSpatialHoverChrome = node.isInteractive,
+        attachHoverObserver = node.wantsHover,
+        attachPassivePressObserver = node.wantsPressedState && !node.handlesPress,
+        attachTouchTracker = node.wantsTouch || node.handlesPress,
+        attachClickable = node.handlesPress,
+    )
+}
+
+internal fun nextPassivePressedState(
+    currentPressed: Boolean,
+    eventType: PointerEventType,
+    anyPointerPressed: Boolean,
+    withinBounds: Boolean,
+): Boolean = when (eventType) {
+    PointerEventType.Press -> withinBounds && anyPointerPressed
+    PointerEventType.Move -> currentPressed && anyPointerPressed && withinBounds
+    PointerEventType.Release, PointerEventType.Exit -> false
+    else -> currentPressed && anyPointerPressed && withinBounds
+}
+
+/**
  * Renders an NSH window root (`rootNodeId`) natively in Jetpack Compose, reporting live window
  * bounds back to Taffy (`Native.resize` / `Native.rootSize`), hosting full-window `WindowRole.POPUP`
  * overlays owned by this window in exact parent coordinates, and delegating spatial decorations
@@ -455,16 +504,19 @@ fun ComposeNodeSubtree(
         computeUnclippedChildOutsetDp(session.tree.observableNodes, node)
     }
 
+    val interactionRouting = resolveNodeInteractionRouting(node, selfAcceptsPointer)
     val interactionSource = remember(node.id) { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    var isPassivePressed by remember(node.id) { mutableStateOf(false) }
     var isHovered by remember(node.id) { mutableStateOf(false) }
+    val effectivePressed = isPressed || isPassivePressed
     val tapTracker = remember(node.id) { PointerTapTracker() }
 
-    LaunchedEffect(node.id, isPressed, isHovered) {
+    LaunchedEffect(node.id, effectivePressed, isHovered, node.trackedStates) {
         // STATE_PRESSED = 1, STATE_HOVERED = 2
         val tracked = node.trackedStates and 3
         if (tracked != 0) {
-            val mask = ((if (isPressed) 1 else 0) or (if (isHovered) 2 else 0)) and tracked
+            val mask = ((if (effectivePressed) 1 else 0) or (if (isHovered) 2 else 0)) and tracked
             SpatialJniBridge.dispatchStates(session.nshView, node.id, mask)
         }
     }
@@ -496,7 +548,7 @@ fun ComposeNodeSubtree(
     mod = decorator.decorateNode(
         modifier = mod,
         node = node,
-        isHoveredOrPressed = isPressed || isHovered,
+        isHoveredOrPressed = effectivePressed || isHovered,
         isRootOfGlassWindow = isWindowRoot && isFrostedGlassWindow,
     )
 
@@ -522,7 +574,7 @@ fun ComposeNodeSubtree(
     // highlight on compact buttons). Only apply a separate `.clip(shape)` when `decorateInteractive`
     // did not already attach its rounded clip layer.
     val beforeInteractive = mod
-    if (node.isInteractive && selfAcceptsPointer) {
+    if (interactionRouting.attachSpatialHoverChrome) {
         mod = decorator.decorateInteractive(mod, node, radii, maxRadius)
     }
 
@@ -601,7 +653,7 @@ fun ComposeNodeSubtree(
     // inline video card previews and hover states under PICO ray/pointer/mouse input).
     // Uses `PointerEventPass.Initial` without consuming so both parent cards (`VideoCard`) and child
     // hit surfaces (`CardPreview`) observe enter/exit symmetrically.
-    if (node.wantsHover && selfAcceptsPointer) {
+    if (interactionRouting.attachHoverObserver) {
         val densityVal = density.density
         val latestEventsLow by rememberUpdatedState(node.eventsLow)
         DisposableEffect(node.id) {
@@ -666,12 +718,46 @@ fun ComposeNodeSubtree(
         }
     }
 
+    // Passive `:active` state forwarding (`STATE_PRESSED = 1` without press callbacks).
+    // Observes `PointerEventPass.Initial` without calling `change.consume()` so parent pressables
+    // continue receiving click/press events unimpeded.
+    if (interactionRouting.attachPassivePressObserver) {
+        DisposableEffect(node.id) {
+            onDispose { isPassivePressed = false }
+        }
+        mod = mod.pointerInput(node.id) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull()
+                    val anyPointerPressed = event.changes.any { it.pressed }
+                    val withinBounds = if (change != null) {
+                        val pos = change.position
+                        pos.x >= 0f && pos.y >= 0f &&
+                            pos.x <= size.width.toFloat() && pos.y <= size.height.toFloat()
+                    } else {
+                        false
+                    }
+                    val next = nextPassivePressedState(
+                        currentPressed = isPassivePressed,
+                        eventType = event.type,
+                        anyPointerPressed = anyPointerPressed,
+                        withinBounds = withinBounds,
+                    )
+                    if (next != isPassivePressed) {
+                        isPassivePressed = next
+                    }
+                }
+            }
+        }
+    }
+
     // Raw touch event forwarding (`Native.TOUCH = 39`, used by progress scrubbers, drag sheets,
     // player gesture surfaces, card preview hold gestures, and pager touch capture).
     // Coordinated via `session.touchOwnership` so only the deepest `wantsTouch` node dispatches a
     // single `Native.touch` stream per pointer (bubbling/capturing along `ancestorPath` in Rust) and
     // any coroutine cancellation or virtualized unmount always emits `phase = 3 (CANCEL)`.
-    if ((node.wantsTouch || node.isInteractive) && selfAcceptsPointer) {
+    if (interactionRouting.attachTouchTracker) {
         var layoutCoords by remember(node.id) { mutableStateOf<LayoutCoordinates?>(null) }
         val densityVal = density.density
         if (node.wantsTouch) {
@@ -815,7 +901,7 @@ fun ComposeNodeSubtree(
     }
 
     // Pointer interaction (`PRESS`, `LONG_PRESS`)
-    if (node.isInteractive && selfAcceptsPointer) {
+    if (interactionRouting.attachClickable) {
         val wantsLongPress = (node.eventsLow and (1L shl SpatialJniBridge.EVENT_LONG_PRESS)) != 0L
         mod = mod.combinedClickable(
             interactionSource = interactionSource,

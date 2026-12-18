@@ -390,7 +390,7 @@ class PicoStageVideoController(
         savePrefs()
     }
 
-    internal fun notifyStageActive(active: Boolean) {
+    fun notifyStageActive(active: Boolean) {
         if (isStageActive == active) return
         isStageActive = active
         if (!active) {
@@ -522,16 +522,22 @@ class PicoStageVideoController(
         (props["aspectRatio"] as? Number)?.toFloat()?.takeIf { it > 0.2f && it < 5f }?.let { aspectRatio = it }
     }
 
-    internal fun attachSurface(surface: Surface) {
+    /** Binds a live Full Space `Stage` [Surface] (e.g. from `SurfaceRenderTexture`) to [surfaceBinder]. */
+    fun bindSurface(surface: Surface) {
         activeSurface = surface
         surfaceBinder?.onStageSurfaceAvailable(surface, projectionMode)
     }
 
-    internal fun detachSurface() {
+    /** Unbinds the currently active `Stage` [Surface] and notifies [surfaceBinder]. */
+    fun unbindSurface() {
         val prev = activeSurface
         activeSurface = null
         surfaceBinder?.onStageSurfaceDestroyed(prev)
     }
+
+    internal fun attachSurface(surface: Surface) = bindSurface(surface)
+
+    internal fun detachSurface() = unbindSurface()
 
     fun triggerRecenter() {
         recenterGeneration++

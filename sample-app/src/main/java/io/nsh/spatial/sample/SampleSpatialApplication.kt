@@ -12,6 +12,7 @@ class SampleSpatialApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         spatialRuntime = PicoSpatialRuntime(this)
+        spatialRuntime.bindMainActivityClass(LaunchActivity::class.java)
         spatialRuntime.session.nshView.setParams(spatialRuntime.buildSpatialCapabilities())
         spatialRuntime.session.nshView.loadAssetBundle("nsh")
         launch {
