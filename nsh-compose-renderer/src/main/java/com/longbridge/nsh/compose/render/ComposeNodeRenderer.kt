@@ -328,6 +328,68 @@ internal fun resolveFrostedGlassBackground(
 }
 
 /**
+ * Resolved paint style for a text node drawn inside a frosted-glass spatial surface.
+ */
+internal data class FrostedGlassTextPaintStyle(
+    val colorArgb: Int,
+    val applyEtchedShadow: Boolean,
+)
+
+internal const val FROSTED_TEXT_ETCHED_SHADOW_RADIUS_DP = 2.4f
+internal const val FROSTED_TEXT_ETCHED_SHADOW_DY_DP = 0.8f
+internal const val FROSTED_TEXT_ETCHED_SHADOW_COLOR_ARGB = 0x46221C16
+
+/**
+ * Applies visionOS-style vibrancy lift and etched optical micro-shadow decisions for text rendered
+ * on luminous frosted white-glass surfaces:
+ * - Dark-theme legacy neutral mid-grays (`alpha >= 0x80`, all RGB in `0x58..0xCC`, chroma `<= 28`,
+ *   such as `#747983`, `#78818E`, `#8E97A4`, `#B7B7B7`, `#B8C0CC`) lift cleanly to frosted pearl
+ *   whites (`0xDCFFFFFF` for darker grays, `0xF0FFFFFF` for lighter silver grays, scaled by source
+ *   alpha) so secondary metadata stays effortlessly legible on frosted white glass.
+ * - Dark ink (e.g. `#090A0D` / `#000000` on light buttons, `max <= 0x38`) and saturated semantic
+ *   colors (red/green/amber/blue) keep their exact original color untouched.
+ * - Light/white text (Rec.709 relative luminance `> 0.55f` and `alpha >= 0x60`) receives a delicate
+ *   2.4dp warm-umber etched micro-shadow so glyphs stay razor-sharp even in front of bright walls;
+ *   dark ink (`luminance <= 0.55f`) receives no shadow.
+ */
+internal fun resolveFrostedGlassTextPaintStyle(argb: Int): FrostedGlassTextPaintStyle {
+    val alpha = (argb ushr 24) and 0xFF
+    val r = (argb ushr 16) and 0xFF
+    val g = (argb ushr 8) and 0xFF
+    val b = argb and 0xFF
+    val maxChannel = maxOf(r, g, b)
+    val minChannel = minOf(r, g, b)
+    val chroma = maxChannel - minChannel
+
+    val resolvedArgb = if (
+        alpha >= 0x80 &&
+        r in 0x58..0xCC &&
+        g in 0x58..0xCC &&
+        b in 0x58..0xCC &&
+        chroma <= 28
+    ) {
+        val avg = (r + g + b) / 3
+        val liftedAlpha = if (avg < 0x96) 0xDC else 0xF0
+        val finalAlpha = ((liftedAlpha * alpha + 127) / 255).coerceIn(0, 255)
+        (finalAlpha shl 24) or 0x00FFFFFF
+    } else {
+        argb
+    }
+
+    val outAlpha = (resolvedArgb ushr 24) and 0xFF
+    val outR = (resolvedArgb ushr 16) and 0xFF
+    val outG = (resolvedArgb ushr 8) and 0xFF
+    val outB = resolvedArgb and 0xFF
+    val luminance = (0.2126f * outR + 0.7152f * outG + 0.0722f * outB) / 255f
+    val applyShadow = outAlpha >= 0x60 && luminance > 0.55f
+
+    return FrostedGlassTextPaintStyle(
+        colorArgb = resolvedArgb,
+        applyEtchedShadow = applyShadow,
+    )
+}
+
+/**
  * Resolves the native Compose `SemanticsProperties.Text` string for a canvas-drawn text node.
  * Returns `null` when pointer/accessibility is blocked or an explicit `accessibilityLabel` is set.
  */
@@ -403,6 +465,7 @@ fun NshWindowRootSurface(
     isFrostedGlassWindow: Boolean = true,
     renderOwnedPopups: Boolean = true,
     modifier: Modifier = Modifier,
+    inFrostedGlassContext: Boolean = isFrostedGlassWindow,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val wDp = maxWidth.value
@@ -426,6 +489,7 @@ fun NshWindowRootSurface(
                 isFrostedGlassWindow = isFrostedGlassWindow,
                 windowWidthDp = wDp,
                 windowHeightDp = hDp,
+                inFrostedGlassContext = inFrostedGlassContext,
             )
         }
 
@@ -447,6 +511,7 @@ fun NshWindowRootSurface(
                             rootNodeId = popup.rootNodeId,
                             isFrostedGlassWindow = false,
                             renderOwnedPopups = false,
+                            inFrostedGlassContext = inFrostedGlassContext,
                         )
                     }
                 }
@@ -466,6 +531,7 @@ fun ComposeNodeSubtree(
     windowHeightDp: Float = 0f,
     pointerEventsBlocked: Boolean = false,
     glassRootTinted: Boolean = false,
+    inFrostedGlassContext: Boolean = isFrostedGlassWindow,
 ) {
     val style = node.style
     if (style?.hidden == true) {
@@ -948,10 +1014,36 @@ fun ComposeNodeSubtree(
     }
 
     when (node.kind) {
-        NodeKinds.TEXT -> RenderTextNode(session, node, mod, childrenBlockPointer, selfA11yBlocked = a11yBlocked)
-        NodeKinds.IMAGE -> RenderImageNode(session, node, mod, childrenBlockPointer, selfA11yBlocked = a11yBlocked)
-        NodeKinds.CANVAS -> RenderCanvasNode(session, node, mod, childrenBlockPointer)
-        NodeKinds.SCROLL -> RenderScrollNode(session, node, mod, childrenBlockPointer)
+        NodeKinds.TEXT -> RenderTextNode(
+            session = session,
+            node = node,
+            modifier = mod,
+            pointerEventsBlocked = childrenBlockPointer,
+            selfA11yBlocked = a11yBlocked,
+            inFrostedGlassContext = inFrostedGlassContext,
+        )
+        NodeKinds.IMAGE -> RenderImageNode(
+            session = session,
+            node = node,
+            modifier = mod,
+            pointerEventsBlocked = childrenBlockPointer,
+            selfA11yBlocked = a11yBlocked,
+            inFrostedGlassContext = inFrostedGlassContext,
+        )
+        NodeKinds.CANVAS -> RenderCanvasNode(
+            session = session,
+            node = node,
+            modifier = mod,
+            pointerEventsBlocked = childrenBlockPointer,
+            inFrostedGlassContext = inFrostedGlassContext,
+        )
+        NodeKinds.SCROLL -> RenderScrollNode(
+            session = session,
+            node = node,
+            modifier = mod,
+            pointerEventsBlocked = childrenBlockPointer,
+            inFrostedGlassContext = inFrostedGlassContext,
+        )
         NodeKinds.INPUT -> RenderInputNode(session, node, mod, pointerEventsBlocked = a11yBlocked)
         NodeKinds.STACK -> RenderStackNode(
             session = session,
@@ -962,6 +1054,7 @@ fun ComposeNodeSubtree(
             windowHeightDp = windowHeightDp,
             pointerEventsBlocked = childrenBlockPointer,
             glassRootTinted = nextGlassRootTinted,
+            inFrostedGlassContext = inFrostedGlassContext,
         )
         NodeKinds.COMPONENT -> RenderComponentNode(session, node, mod, !selfAcceptsPointer || childrenBlockPointer)
         else -> RenderBoxChildren(
@@ -975,6 +1068,7 @@ fun ComposeNodeSubtree(
             contentOffsetXDp = childOutset.leftDp,
             contentOffsetYDp = childOutset.topDp,
             glassRootTinted = nextGlassRootTinted,
+            inFrostedGlassContext = inFrostedGlassContext,
         )
     }
 }
@@ -995,6 +1089,7 @@ private fun RenderBoxChildren(
     contentOffsetXDp: Float = 0f,
     contentOffsetYDp: Float = 0f,
     glassRootTinted: Boolean = false,
+    inFrostedGlassContext: Boolean = false,
 ) {
     val childIds = node.children.toList()
     if (childIds.isEmpty()) {
@@ -1029,6 +1124,7 @@ private fun RenderBoxChildren(
                         windowHeightDp = windowHeightDp,
                         pointerEventsBlocked = pointerEventsBlocked,
                         glassRootTinted = if (inheritGlass) glassRootTinted else false,
+                        inFrostedGlassContext = inFrostedGlassContext,
                     )
                 }
             }
@@ -1068,6 +1164,7 @@ private fun RenderCanvasNode(
     node: NodeState,
     modifier: Modifier,
     pointerEventsBlocked: Boolean = false,
+    inFrostedGlassContext: Boolean = false,
 ) {
     val density = LocalDensity.current.density
     val handle = remember(node.id) { SpatialJniBridge.newCanvasHandle() }
@@ -1107,7 +1204,13 @@ private fun RenderCanvasNode(
             }
         }
         if (node.children.isNotEmpty()) {
-            RenderBoxChildren(session, node, Modifier.fillMaxSize(), pointerEventsBlocked = pointerEventsBlocked)
+            RenderBoxChildren(
+                session = session,
+                node = node,
+                modifier = Modifier.fillMaxSize(),
+                pointerEventsBlocked = pointerEventsBlocked,
+                inFrostedGlassContext = inFrostedGlassContext,
+            )
         }
     }
 }
@@ -1123,6 +1226,7 @@ private fun RenderTextNode(
     modifier: Modifier,
     pointerEventsBlocked: Boolean = false,
     selfA11yBlocked: Boolean = pointerEventsBlocked,
+    inFrostedGlassContext: Boolean = false,
 ) {
     val textData = node.text
     val density = LocalDensity.current.density
@@ -1151,16 +1255,49 @@ private fun RenderTextNode(
                     val nc = canvas.nativeCanvas
                     nc.save()
                     nc.translate(textData.xDp * density, textData.yDp * density)
-                    if (overrideColor != null) {
-                        androidLayout.paint.color = overrideColor
+                    val paint = androidLayout.paint
+                    val prevColor = paint.color
+                    val baseColor = overrideColor ?: prevColor
+                    val frostedStyle = if (inFrostedGlassContext) {
+                        resolveFrostedGlassTextPaintStyle(baseColor)
+                    } else {
+                        null
                     }
-                    androidLayout.draw(nc)
-                    nc.restore()
+                    val effectiveColor = frostedStyle?.colorArgb ?: baseColor
+                    val appliedShadow = frostedStyle?.applyEtchedShadow == true
+                    if (effectiveColor != prevColor) {
+                        paint.color = effectiveColor
+                    }
+                    if (appliedShadow) {
+                        paint.setShadowLayer(
+                            FROSTED_TEXT_ETCHED_SHADOW_RADIUS_DP * density,
+                            0f,
+                            FROSTED_TEXT_ETCHED_SHADOW_DY_DP * density,
+                            FROSTED_TEXT_ETCHED_SHADOW_COLOR_ARGB,
+                        )
+                    }
+                    try {
+                        androidLayout.draw(nc)
+                    } finally {
+                        if (appliedShadow) {
+                            paint.clearShadowLayer()
+                        }
+                        if (effectiveColor != prevColor) {
+                            paint.color = prevColor
+                        }
+                        nc.restore()
+                    }
                 }
             }
         }
         if (node.children.isNotEmpty()) {
-            RenderBoxChildren(session, node, Modifier.fillMaxSize(), pointerEventsBlocked = pointerEventsBlocked)
+            RenderBoxChildren(
+                session = session,
+                node = node,
+                modifier = Modifier.fillMaxSize(),
+                pointerEventsBlocked = pointerEventsBlocked,
+                inFrostedGlassContext = inFrostedGlassContext,
+            )
         }
     }
 }
@@ -1172,6 +1309,7 @@ private fun RenderImageNode(
     modifier: Modifier,
     pointerEventsBlocked: Boolean = false,
     selfA11yBlocked: Boolean = pointerEventsBlocked,
+    inFrostedGlassContext: Boolean = false,
 ) {
     val img = node.image
     val uri = img?.uri
@@ -1232,7 +1370,13 @@ private fun RenderImageNode(
             )
         }
         if (node.children.isNotEmpty()) {
-            RenderBoxChildren(session, node, Modifier.fillMaxSize(), pointerEventsBlocked = pointerEventsBlocked)
+            RenderBoxChildren(
+                session = session,
+                node = node,
+                modifier = Modifier.fillMaxSize(),
+                pointerEventsBlocked = pointerEventsBlocked,
+                inFrostedGlassContext = inFrostedGlassContext,
+            )
         }
     }
 }
@@ -1246,6 +1390,7 @@ private fun RenderScrollNode(
     node: NodeState,
     modifier: Modifier,
     pointerEventsBlocked: Boolean = false,
+    inFrostedGlassContext: Boolean = false,
 ) {
     val scrollState = rememberScrollState()
     val density = LocalDensity.current.density
@@ -1332,6 +1477,7 @@ private fun RenderScrollNode(
             node = node,
             modifier = Modifier.requiredSize(contentW.dp, contentH.dp),
             pointerEventsBlocked = pointerEventsBlocked,
+            inFrostedGlassContext = inFrostedGlassContext,
         )
     }
 }
@@ -1453,6 +1599,7 @@ private fun RenderStackNode(
     windowHeightDp: Float = 0f,
     pointerEventsBlocked: Boolean = false,
     glassRootTinted: Boolean = false,
+    inFrostedGlassContext: Boolean = isFrostedGlassWindow,
 ) {
     val screens = node.children.toList()
     Box(modifier = modifier) {
@@ -1470,6 +1617,7 @@ private fun RenderStackNode(
                         windowHeightDp = windowHeightDp,
                         pointerEventsBlocked = pointerEventsBlocked,
                         glassRootTinted = glassRootTinted,
+                        inFrostedGlassContext = inFrostedGlassContext,
                     )
                 }
             }

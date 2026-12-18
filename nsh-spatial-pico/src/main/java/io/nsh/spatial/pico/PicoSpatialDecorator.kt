@@ -33,6 +33,22 @@ internal data class SpatialHoverSpec(
 }
 
 /**
+ * Resolves clamped positive per-corner radii before attaching PICO hardware frosted glass
+ * (`Modifier.backgroundMaterial`). Returns `null` when all radii are zero or absent so rectangular
+ * layers skip redundant clipping, and returns exact clamped radii for rounded popups, sheets, and
+ * `rounded-full` capsules so hardware blur never bleeds out into sharp 90° corners.
+ */
+internal fun resolveFrostedGlassClipRadiiDp(
+    cornerRadiiDp: FloatArray?,
+    widthDp: Float,
+    heightDp: Float,
+): FloatArray? {
+    val sanitized = sanitizeCornerRadiiDp(cornerRadiiDp, widthDp, heightDp) ?: return null
+    val maxRadius = sanitized.maxOrNull() ?: 0f
+    return if (maxRadius > 0f) sanitized else null
+}
+
+/**
  * Pure policy resolving the rounded corner radii and out-of-process gaze scale factor for an
  * interactive NSH node on PICO OS 6:
  * - Preserves explicit per-corner CSS/Tailwind radii (clamped safely to `min(width, height) / 2` so
@@ -164,6 +180,21 @@ object PicoSpatialDecorator : SpatialDecorator {
                     explicitGlass == "thick" || (explicitGlass == null && blurDp in 20f..32f) -> Material.Thick
                     explicitGlass == "thickest" || (explicitGlass == null && blurDp > 32f) -> Material.Thickest
                     else -> Material.Regular
+                }
+                val clipRadii = resolveFrostedGlassClipRadiiDp(
+                    cornerRadiiDp = style?.cornerRadiiDp,
+                    widthDp = node.frame.widthDp,
+                    heightDp = node.frame.heightDp,
+                )
+                if (clipRadii != null) {
+                    result = result.clip(
+                        RoundedCornerShape(
+                            topStart = clipRadii[0].dp,
+                            topEnd = clipRadii[1].dp,
+                            bottomEnd = clipRadii[2].dp,
+                            bottomStart = clipRadii[3].dp,
+                        ),
+                    )
                 }
                 result = result.backgroundMaterial(
                     enable = true,

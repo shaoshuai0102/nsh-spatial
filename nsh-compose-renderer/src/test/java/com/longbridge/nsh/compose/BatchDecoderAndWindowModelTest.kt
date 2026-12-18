@@ -24,6 +24,7 @@ import com.longbridge.nsh.compose.render.computeUnclippedChildOutsetDp
 import com.longbridge.nsh.compose.render.nextPassivePressedState
 import com.longbridge.nsh.compose.render.resolveAncestorScrollAxes
 import com.longbridge.nsh.compose.render.resolveFrostedGlassBackground
+import com.longbridge.nsh.compose.render.resolveFrostedGlassTextPaintStyle
 import com.longbridge.nsh.compose.render.resolveLockedTouchAxis
 import com.longbridge.nsh.compose.render.resolveNodeInteractionRouting
 import com.longbridge.nsh.compose.render.resolveTextSemanticsContent
@@ -475,6 +476,68 @@ class BatchDecoderAndWindowModelTest {
         assertNotNull(overlay.color)
         assertEquals(1.0f, overlay.color!!.alpha, 0.001f)
         assertFalse(overlay.nextGlassRootTinted)
+
+        // Translucent warm pearl white glass backgrounds pass through unmodified
+        val pearlGlass = 0x52EEF2FA
+        val pearl = resolveFrostedGlassBackground(
+            rawBg = pearlGlass,
+            isFullWindowWrapper = true,
+            glassRootTinted = false,
+        )
+        assertNotNull(pearl.color)
+        assertEquals(0x52 / 255f, pearl.color!!.alpha, 0.005f)
+        assertFalse(pearl.nextGlassRootTinted)
+    }
+
+    @Test
+    fun `frosted glass text paint lifts legacy neutral grays, preserves dark ink and chromatic text, and applies etched shadow only on light glyphs`() {
+        // Darker legacy neutral grays lift to 0xDCFFFFFF + etched shadow
+        for (darkGray in intArrayOf(0xFF747983.toInt(), 0xFF78818E.toInt())) {
+            val style = resolveFrostedGlassTextPaintStyle(darkGray)
+            assertEquals(0xDCFFFFFF.toInt(), style.colorArgb)
+            assertTrue(style.applyEtchedShadow)
+        }
+
+        // Lighter legacy silver grays lift to 0xF0FFFFFF + etched shadow
+        for (silverGray in intArrayOf(0xFF8E97A4.toInt(), 0xFFB7B7B7.toInt(), 0xFFB8C0CC.toInt())) {
+            val style = resolveFrostedGlassTextPaintStyle(silverGray)
+            assertEquals(0xF0FFFFFF.toInt(), style.colorArgb)
+            assertTrue(style.applyEtchedShadow)
+        }
+
+        // Pure white & translucent white keep exact color and enable etched shadow
+        val pureWhite = resolveFrostedGlassTextPaintStyle(0xFFFFFFFF.toInt())
+        assertEquals(0xFFFFFFFF.toInt(), pureWhite.colorArgb)
+        assertTrue(pureWhite.applyEtchedShadow)
+
+        val softWhite = resolveFrostedGlassTextPaintStyle(0xEBFFFFFF.toInt())
+        assertEquals(0xEBFFFFFF.toInt(), softWhite.colorArgb)
+        assertTrue(softWhite.applyEtchedShadow)
+
+        // Very low alpha text skips etched shadow
+        val faintWhite = resolveFrostedGlassTextPaintStyle(0x40FFFFFF)
+        assertEquals(0x40FFFFFF, faintWhite.colorArgb)
+        assertFalse(faintWhite.applyEtchedShadow)
+
+        // Dark ink on light buttons stays untouched with NO shadow
+        for (ink in intArrayOf(0xFF090A0D.toInt(), 0xFF000000.toInt(), 0xFF282C34.toInt())) {
+            val style = resolveFrostedGlassTextPaintStyle(ink)
+            assertEquals(ink, style.colorArgb)
+            assertFalse(style.applyEtchedShadow)
+        }
+
+        // Chromatic semantic colors keep exact RGB untouched
+        val red = resolveFrostedGlassTextPaintStyle(0xFFEF4444.toInt())
+        assertEquals(0xFFEF4444.toInt(), red.colorArgb)
+        assertFalse(red.applyEtchedShadow)
+
+        val green = resolveFrostedGlassTextPaintStyle(0xFF22C55E.toInt())
+        assertEquals(0xFF22C55E.toInt(), green.colorArgb)
+        assertTrue(green.applyEtchedShadow)
+
+        val amber = resolveFrostedGlassTextPaintStyle(0xFFE5A00D.toInt())
+        assertEquals(0xFFE5A00D.toInt(), amber.colorArgb)
+        assertTrue(amber.applyEtchedShadow)
     }
 
     @Test

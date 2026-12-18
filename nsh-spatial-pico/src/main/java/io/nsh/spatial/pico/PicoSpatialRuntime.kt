@@ -1204,8 +1204,9 @@ fun SpatialAppScope.mountNshSpatialApp(
     stageBrightness: Brightness = Brightness.Dark,
     stageContent: (@Composable () -> Unit)? = null,
     extraContainers: (SpatialAppScope.() -> Unit)? = null,
+    dockAccentColor: Color = colorScheme.interaction,
 ) {
-    // 1. Primary Frosted-Glass Planar Window (`ROOT_ID = 1`) + Top-Edge Smoked-Glass Spatial Dock
+    // 1. Primary Frosted-Glass Planar Window (`ROOT_ID = 1`) + Top-Edge Luminous White-Glass Spatial Dock
     DefaultWindowContainer {
         val rootModifier = Modifier
             .windowConstraints(minWidth = 760.dp, minHeight = 520.dp)
@@ -1229,7 +1230,7 @@ fun SpatialAppScope.mountNshSpatialApp(
                     ) {
                         PicoSpatialTopNavigationDock(
                             items = runtime.toolbarItems.toList(),
-                            accentColor = colorScheme.interaction,
+                            accentColor = dockAccentColor,
                             onSelect = { id ->
                                 runtime.session.nshView.send(
                                     "spatial.toolbar.select",
@@ -1398,6 +1399,7 @@ fun SpatialAppScope.mountNshSpatialApp(
     stageBrightness = stageBrightness,
     stageContent = stageContent,
     extraContainers = extraContainers,
+    dockAccentColor = theme.accentColor,
 )
 
 private fun resolvePicoContainerPlacement(

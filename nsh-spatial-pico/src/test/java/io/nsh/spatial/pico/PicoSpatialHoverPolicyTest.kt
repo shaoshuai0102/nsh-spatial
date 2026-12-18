@@ -1,8 +1,12 @@
 package io.nsh.spatial.pico
 
+import androidx.compose.ui.graphics.Color
+import com.pico.spatial.ui.platform.Material
+import com.pico.spatial.ui.platform.MaterialHighlight
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PicoSpatialHoverPolicyTest {
@@ -143,5 +147,54 @@ class PicoSpatialHoverPolicyTest {
         assertNotNull(detailCover)
         assertEquals(1f, detailCover!!.hoverScale, 0.0001f)
         assertEquals(12f, detailCover.radiiDp[0], 0.001f)
+    }
+
+    @Test
+    fun `resolveFrostedGlassClipRadiiDp clamps rounded popups and pills before hardware material and skips zero corners`() {
+        val pillRadii = resolveFrostedGlassClipRadiiDp(
+            cornerRadiiDp = floatArrayOf(9999f, 9999f, 9999f, 9999f),
+            widthDp = 240f,
+            heightDp = 48f,
+        )
+        assertNotNull(pillRadii)
+        assertEquals(24f, pillRadii!![0], 0.001f)
+        assertEquals(24f, pillRadii[2], 0.001f)
+
+        val modalRadii = resolveFrostedGlassClipRadiiDp(
+            cornerRadiiDp = floatArrayOf(24f, 24f, 16f, 16f),
+            widthDp = 420f,
+            heightDp = 320f,
+        )
+        assertNotNull(modalRadii)
+        assertEquals(24f, modalRadii!![0], 0.001f)
+        assertEquals(16f, modalRadii[2], 0.001f)
+
+        assertNull(
+            resolveFrostedGlassClipRadiiDp(
+                cornerRadiiDp = floatArrayOf(0f, 0f, 0f, 0f),
+                widthDp = 420f,
+                heightDp = 320f,
+            )
+        )
+        assertNull(
+            resolveFrostedGlassClipRadiiDp(
+                cornerRadiiDp = null,
+                widthDp = 420f,
+                heightDp = 320f,
+            )
+        )
+    }
+
+    @Test
+    fun `top spatial dock uses luminous white frosted glass tokens with automatic hardware highlight`() {
+        assertEquals(Material.Regular, PicoSpatialDockGlassTokens.TrackMaterial)
+        assertEquals(MaterialHighlight.Automatic, PicoSpatialDockGlassTokens.TrackMaterialHighlight)
+        assertTrue(PicoSpatialDockGlassTokens.TrackTintTop.red >= 0.95f)
+        assertTrue(PicoSpatialDockGlassTokens.TrackTintTop.alpha <= 0.35f)
+        assertTrue(PicoSpatialDockGlassTokens.TrackTintBottom.red >= 0.90f)
+        assertEquals(Color.White, PicoSpatialDockGlassTokens.SelectedFg)
+        assertEquals(Color(0xEBFFFFFF), PicoSpatialDockGlassTokens.IdleFg)
+        assertEquals(Color.White, PicoSpatialDockGlassTokens.BadgeFg)
+        assertEquals(Color.White, PicoSpatialDockGlassTokens.DotBadgeColor)
     }
 }

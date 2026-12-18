@@ -22,11 +22,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,22 +46,39 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 private val DefaultDockAccent = Color(0xFFE5A00D)
-private val DockInk = Color(0xFF090A0D)
-private val DockGlassBg = Color(0xEC0B0D13)
-private val DockBorderTop = Color(0x38FFFFFF)
-private val DockBorderBottom = Color(0x14FFFFFF)
-private val DockIdleItemBg = Color(0x00FFFFFF)
-private val DockIdleText = Color(0xFFDCE1EA)
+
+internal object PicoSpatialDockGlassTokens {
+    val TrackMaterial: Material = Material.Regular
+    val TrackMaterialHighlight: MaterialHighlight = MaterialHighlight.Automatic
+    val TrackWarmSubstrateTop = Color(0x18F5F7FC)
+    val TrackWarmSubstrateBottom = Color(0x2A8E867C)
+    val TrackTintTop = Color(0x42FFFFFF)
+    val TrackTintBottom = Color(0x24F6F1EA)
+    val TrackBorderTop = Color(0x7AFFFFFF)
+    val TrackBorderBottom = Color(0x30FFFFFF)
+    val SelectedPillTop = Color(0x5CFFFFFF)
+    val SelectedPillBottom = Color(0x3AFFFFFF)
+    val SelectedPillBorder = Color(0x6EFFFFFF)
+    val SelectedFg = Color.White
+    val IdleFg = Color(0xEBFFFFFF)
+    val BadgeSelectedBg = Color(0x38FFFFFF)
+    val BadgeIdleBg = Color(0x2CFFFFFF)
+    val BadgeFg = Color.White
+    val DotBadgeColor = Color.White
+    val IconEtchedShadow = Color(0x381E1A16)
+    val TextEtchedShadow = Color(0x42221C16)
+}
 
 /**
  * Primary spatial navigation dock positioned outside the **top center edge** of the main
- * `WindowContainer` (`z = +16dp`, gap `18dp`), conforming to PICO OS 6 Design Guidelines:
+ * `WindowContainer` (`z = +16dp`, gap `18dp`), conforming to PICO OS 6 / visionOS luminous
+ * frosted white-glass design language:
  * - Primary app navigation (`TabBar` placement) sits above the main window, leaving the bottom edge
  *   unobstructed for PICO OS system drag handles and secondary windows.
- * - Uses native `Augment` + dark smoked glass (`Material.Thick` + deep translucent tint + subtle 1dp
- *   luminous border) for high contrast in spatial dark themes.
- * - Draws crisp unified-stroke vector icons for each primary section alongside medium-weight labels
- *   (`14sp`) and live activity badges.
+ * - Uses native `Augment` + hardware frosted glass (`Material.Regular` + `MaterialHighlight.Automatic`)
+ *   layered with a luminous warm pearl-white sheen and 1dp top-lit Fresnel rim.
+ * - Active items use a glowing translucent milk-white pill with crisp pure-white labels/icons and
+ *   subtle etched optical shadows so legibility holds even against bright white pass-through walls.
  */
 @Composable
 internal fun PicoSpatialTopNavigationDock(
@@ -80,13 +100,35 @@ internal fun PicoSpatialTopNavigationDock(
                 .clip(capsule)
                 .backgroundMaterial(
                     enable = true,
-                    style = Material.Thick,
-                    highlight = MaterialHighlight.Hidden,
+                    style = PicoSpatialDockGlassTokens.TrackMaterial,
+                    highlight = PicoSpatialDockGlassTokens.TrackMaterialHighlight,
                 )
-                .background(DockGlassBg, capsule)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            PicoSpatialDockGlassTokens.TrackWarmSubstrateTop,
+                            PicoSpatialDockGlassTokens.TrackWarmSubstrateBottom,
+                        ),
+                    ),
+                    capsule,
+                )
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            PicoSpatialDockGlassTokens.TrackTintTop,
+                            PicoSpatialDockGlassTokens.TrackTintBottom,
+                        ),
+                    ),
+                    capsule,
+                )
                 .border(
                     width = 1.dp,
-                    brush = Brush.verticalGradient(listOf(DockBorderTop, DockBorderBottom)),
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            PicoSpatialDockGlassTokens.TrackBorderTop,
+                            PicoSpatialDockGlassTokens.TrackBorderBottom,
+                        ),
+                    ),
                     shape = capsule,
                 )
                 .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -107,20 +149,52 @@ internal fun PicoSpatialTopNavigationDock(
 @Composable
 private fun SpatialDockNavButton(
     item: SpatialToolbarItem,
-    accentColor: Color,
+    @Suppress("UNUSED_PARAMETER") accentColor: Color,
     onClick: () -> Unit,
 ) {
     val pill = RoundedCornerShape(999.dp)
-    val bg = if (item.selected) accentColor else DockIdleItemBg
-    val fg = if (item.selected) DockInk else DockIdleText
+    val fg = if (item.selected) {
+        PicoSpatialDockGlassTokens.SelectedFg
+    } else {
+        PicoSpatialDockGlassTokens.IdleFg
+    }
+    val etchedTextStyle = TextStyle(
+        shadow = Shadow(
+            color = PicoSpatialDockGlassTokens.TextEtchedShadow,
+            offset = Offset(0f, 1.5f),
+            blurRadius = 4f,
+        ),
+    )
+
+    val buttonModifier = Modifier
+        .height(44.dp)
+        .picoRoundedHoverEffect(shape = pill, hoverScale = 1.06f)
+        .let { base ->
+            if (item.selected) {
+                base
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                PicoSpatialDockGlassTokens.SelectedPillTop,
+                                PicoSpatialDockGlassTokens.SelectedPillBottom,
+                            ),
+                        ),
+                        pill,
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = PicoSpatialDockGlassTokens.SelectedPillBorder,
+                        shape = pill,
+                    )
+            } else {
+                base.background(Color.Transparent, pill)
+            }
+        }
+        .clickable(onClick = onClick)
+        .padding(horizontal = 16.dp)
 
     Row(
-        modifier = Modifier
-            .height(44.dp)
-            .picoRoundedHoverEffect(shape = pill, hoverScale = 1.06f)
-            .background(bg, pill)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+        modifier = buttonModifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -135,10 +209,14 @@ private fun SpatialDockNavButton(
             color = fg,
             fontSize = 14.sp,
             fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Medium,
+            style = etchedTextStyle,
         )
         if (!item.badge.isNullOrBlank()) {
-            val badgeBg = if (item.selected) Color(0x2E090A0D) else accentColor.copy(alpha = 0.20f)
-            val badgeFg = if (item.selected) DockInk else lerp(accentColor, Color.White, 0.28f)
+            val badgeBg = if (item.selected) {
+                PicoSpatialDockGlassTokens.BadgeSelectedBg
+            } else {
+                PicoSpatialDockGlassTokens.BadgeIdleBg
+            }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
@@ -148,9 +226,10 @@ private fun SpatialDockNavButton(
             ) {
                 Text(
                     text = item.badge,
-                    color = badgeFg,
+                    color = PicoSpatialDockGlassTokens.BadgeFg,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
+                    style = etchedTextStyle,
                 )
             }
         } else if (item.dotBadge) {
@@ -158,14 +237,15 @@ private fun SpatialDockNavButton(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(if (item.selected) DockInk else accentColor),
+                    .background(PicoSpatialDockGlassTokens.DotBadgeColor),
             )
         }
     }
 }
 
 /**
- * Crisp geometric vector icons drawn at native resolution (consistent ~1.8dp stroke, rounded caps).
+ * Crisp geometric vector icons drawn at native resolution (consistent ~1.8dp stroke, rounded caps)
+ * with a subtle 1dp etched optical shadow beneath the luminous white glyph.
  */
 @Composable
 private fun SpatialDockIcon(
@@ -175,13 +255,34 @@ private fun SpatialDockIcon(
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = Stroke(width = w * 0.105f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val boldStroke = Stroke(width = w * 0.13f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val style = if (selected) Fill else stroke
+        val shadowOffsetY = 1.dp.toPx()
+        translate(left = 0f, top = shadowOffsetY) {
+            drawSpatialDockIconGlyph(
+                iconKey = iconKey,
+                selected = selected,
+                tint = PicoSpatialDockGlassTokens.IconEtchedShadow,
+            )
+        }
+        drawSpatialDockIconGlyph(
+            iconKey = iconKey,
+            selected = selected,
+            tint = tint,
+        )
+    }
+}
 
-        when (iconKey.lowercase()) {
+private fun DrawScope.drawSpatialDockIconGlyph(
+    iconKey: String,
+    selected: Boolean,
+    tint: Color,
+) {
+    val w = size.width
+    val h = size.height
+    val stroke = Stroke(width = w * 0.105f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val boldStroke = Stroke(width = w * 0.13f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val style = if (selected) Fill else stroke
+
+    when (iconKey.lowercase()) {
             "library", "grid" -> {
                 // 2x2 rounded grid
                 val gap = w * 0.14f
@@ -339,5 +440,4 @@ private fun SpatialDockIcon(
                 drawPath(shoulders, tint, style = if (selected) Fill else stroke)
             }
         }
-    }
 }
