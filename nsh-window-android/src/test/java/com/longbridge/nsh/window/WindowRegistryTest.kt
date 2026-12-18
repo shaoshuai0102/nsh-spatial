@@ -170,4 +170,46 @@ class WindowRegistryTest {
         )
         assertEquals(listOf("notes", "filters"), closedKeys)
     }
+
+    @Test
+    fun `propagates hideMainWhileOpen across spec declaration and system_default wire placement while keeping main false`() {
+        val registry = WindowRegistry()
+        registry.ensureMainRoot(1)
+
+        // Default is false for both mounted windows and specs
+        val initial = registry.onModalRootMounted(nodeId = 41, nativeId = "nsh:app-media-window:cinema")
+        assertFalse(initial.hideMainWhileOpen)
+        assertEquals(WindowPlacementPolicy.DEFAULT, initial.placement)
+
+        // Async configure sets hideMainWhileOpen = true and parses system_default / center wire aliases
+        registry.declareWindowSpec(
+            WindowSpec(
+                key = "cinema",
+                role = WindowRole.MEDIA_PANEL,
+                placement = WindowPlacementPolicy.fromWire("system_default", WindowRole.MEDIA_PANEL),
+                hideMainWhileOpen = true,
+            )
+        )
+        val refreshed = registry.findByKey("cinema")!!
+        assertTrue(refreshed.hideMainWhileOpen)
+        assertEquals(WindowPlacementPolicy.DEFAULT, refreshed.placement)
+        assertEquals(
+            WindowPlacementPolicy.CENTERED,
+            WindowPlacementPolicy.fromWire("center", WindowRole.MEDIA_PANEL),
+        )
+        assertEquals(
+            WindowPlacementPolicy.SIDE_BY_SIDE_RIGHT,
+            WindowPlacementPolicy.fromWire("side_by_side_right", WindowRole.MEDIA_PANEL),
+        )
+
+        // Primary window ("main") must never suppress itself even if a spec attempts to set hideMainWhileOpen = true
+        registry.declareWindowSpec(
+            WindowSpec(
+                key = WindowRegistry.MAIN_KEY,
+                role = WindowRole.MAIN,
+                hideMainWhileOpen = true,
+            )
+        )
+        assertFalse(registry.findByKey(WindowRegistry.MAIN_KEY)!!.hideMainWhileOpen)
+    }
 }

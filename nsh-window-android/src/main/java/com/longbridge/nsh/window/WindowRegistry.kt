@@ -136,6 +136,7 @@ class WindowRegistry {
                 singletonRoleSlot = false,
                 placement = WindowPlacementPolicy.DEFAULT,
                 anchorOffsetDp = 0f,
+                hideMainWhileOpen = false,
             )
             windowsByNodeId[rootNodeId] = main
             activeWindows.add(main)
@@ -162,6 +163,7 @@ class WindowRegistry {
                     singletonRoleSlot = if (existing.role == WindowRole.MAIN) false else spec.singletonRoleSlot,
                     placement = spec.placement,
                     anchorOffsetDp = spec.anchorOffsetDp,
+                    hideMainWhileOpen = if (existing.role == WindowRole.MAIN) false else spec.hideMainWhileOpen,
                 )
                 if (refreshed != existing) {
                     activeWindows[i] = refreshed
@@ -419,6 +421,7 @@ class WindowRegistry {
                     WindowPlacementPolicy.DEFAULT
                 },
                 anchorOffsetDp = spec?.anchorOffsetDp ?: WindowDefaults.ANCHOR_OFFSET_DP,
+                hideMainWhileOpen = if (role == WindowRole.MAIN) false else (spec?.hideMainWhileOpen ?: false),
             )
         }
         return WindowDescriptor(
@@ -434,6 +437,7 @@ class WindowRegistry {
             singletonRoleSlot = false,
             placement = WindowPlacementPolicy.DEFAULT,
             anchorOffsetDp = 0f,
+            hideMainWhileOpen = false,
         )
     }
 }

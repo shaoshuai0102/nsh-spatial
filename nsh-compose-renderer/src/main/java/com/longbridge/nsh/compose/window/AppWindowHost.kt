@@ -59,6 +59,7 @@ class AppWindowHost(
             WindowPlacementPolicy.DEFAULT
         },
         val anchorOffsetDp: Float = WindowDefaults.ANCHOR_OFFSET_DP,
+        val hideMainWhileOpen: Boolean = false,
     ) {
         fun toKernelSpec(): KernelWindowSpec = KernelWindowSpec(
             key = key,
@@ -71,6 +72,7 @@ class AppWindowHost(
             singletonRoleSlot = singletonRoleSlot,
             placement = placement,
             anchorOffsetDp = anchorOffsetDp,
+            hideMainWhileOpen = hideMainWhileOpen,
         )
     }
 
@@ -131,6 +133,7 @@ class AppWindowHost(
                 singletonRoleSlot = active.singletonRoleSlot,
                 placement = active.placement,
                 anchorOffsetDp = active.anchorOffsetDp,
+                hideMainWhileOpen = active.hideMainWhileOpen,
             )
         }
         return null

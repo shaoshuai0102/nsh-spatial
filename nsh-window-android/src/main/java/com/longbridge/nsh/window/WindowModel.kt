@@ -81,7 +81,7 @@ enum class WindowPlacementPolicy {
                 "side_by_side_right", "right", "side-by-side-right" -> SIDE_BY_SIDE_RIGHT
                 "centered", "center" -> CENTERED
                 "floating", "float" -> FLOATING
-                "default" -> DEFAULT
+                "default", "system_default", "system-default" -> DEFAULT
                 else -> if (role == WindowRole.SECONDARY) SIDE_BY_SIDE_RIGHT else DEFAULT
             }
     }
@@ -106,6 +106,7 @@ data class WindowSpec @JvmOverloads constructor(
         WindowPlacementPolicy.DEFAULT
     },
     val anchorOffsetDp: Float = WindowDefaults.ANCHOR_OFFSET_DP,
+    val hideMainWhileOpen: Boolean = false,
 )
 
 /**
@@ -129,4 +130,5 @@ data class WindowDescriptor @JvmOverloads constructor(
         WindowPlacementPolicy.DEFAULT
     },
     val anchorOffsetDp: Float = WindowDefaults.ANCHOR_OFFSET_DP,
+    val hideMainWhileOpen: Boolean = false,
 )

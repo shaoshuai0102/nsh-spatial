@@ -83,7 +83,7 @@ Multi-window hosts publish:
 `PicoSpatialRuntime` registers both `appWindow.*` and legacy `spatial.window.*` handlers, and `packages/nsh-spatial/src/window.tsx` automatically falls back from `appWindow.*` to `spatial.window.*` when talking to older `0.5.x` hosts:
 
 - **JS → Host RPC**:
-  - `appWindow.configure` / `spatial.window.configure`: `{ id, role, title, width, height, frostedGlass, capturesDirectionalInput, singletonRoleSlot, placement, anchorOffsetDp }`
+  - `appWindow.configure` / `spatial.window.configure`: `{ id, role, title, width, height, frostedGlass, capturesDirectionalInput, singletonRoleSlot, placement, anchorOffsetDp, hideMainWhileOpen }`
   - `appWindow.focus` / `spatial.window.focus`: `{ id, windowId }`
   - `appWindow.close` / `spatial.window.close`: `{ id, windowId }`
 - **Host → JS Events**:
@@ -103,3 +103,7 @@ Enforced on every test run by `WindowArchitectureBoundaryTest.kt`:
 4. **Race-Free `WindowSpec` Resolution**: `WindowRegistry.declareWindowSpec(spec)` indexes exclusively by `spec.key` (never guessing dimensions from unrelated open windows) and synchronously updates any already-mounted `WindowDescriptor` with the same `key`, firing `Listener.onWindowUpdated` and `PlatformWindowDriver.updateWindow`.
 5. **Debounced Multi-Activity Foreground Aggregation**: `AndroidMultiWindowLifecycle` aggregates `STARTED` state across all planar windows and the immersive `Stage` with a configurable `650ms` all-stopped debounce, preventing false background flaps during window focus switches or Stage transitions.
 6. **Zero `$spatialsdk_core_core` / `$nsh_spatial_pico_release` Leakage**: PICO SDK internal container hooks are encapsulated inside package-private `PicoSdkContainerCompat.java` (`javac`), `PicoStageVideoController.bindSurface` / `unbindSurface` are `public`, and `mountNshSpatialApp` provides first-class `stageContent` and `extraContainers` parameters over a single `Stage` registration.
+7. **Reference-Counted Primary Window Suppression & Uniform Planar Placement (`v0.6.1+`)**:
+   - `WindowSpec.hideMainWhileOpen` / `WindowDescriptor.hideMainWhileOpen` (default `false`) drives `MainWindowSuppressionCoordinator` to temporarily minimize the primary window and hide its top `Augment` dock while any suppressing secondary/media window is open, reliably restoring the primary window once all suppressing windows close (including system-initiated `Activity.onDestroy`) while respecting Full Space `Stage` exclusivity;
+   - Both `SECONDARY_CONTAINER_ID` and `MEDIA_CONTAINER_ID` share `PicoWindowPlacementResolver` so `WindowPlacementPolicy` (`SIDE_BY_SIDE_RIGHT`, `DEFAULT` / `system_default`, `CENTERED`, `FLOATING`) applies uniformly across all planar window roles;
+   - `showCompanionWindow` probes live SDK containers via `PicoSdkContainerCompat.probeLiveWindowContainer` + `PicoCompanionWindowTracker`, opening first-time companion windows directly without emitting `IllegalStateException: There is no matched window` error stacks.

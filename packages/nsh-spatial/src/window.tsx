@@ -20,6 +20,7 @@ export interface ConfigureAppWindowOptions {
   singletonRoleSlot?: boolean;
   placement?: AppWindowPlacement;
   anchorOffsetDp?: number;
+  hideMainWhileOpen?: boolean;
 }
 
 export interface AppWindowProps {
@@ -34,6 +35,7 @@ export interface AppWindowProps {
   singletonRoleSlot?: boolean;
   placement?: AppWindowPlacement;
   anchorOffsetDp?: number;
+  hideMainWhileOpen?: boolean;
   onRequestClose?: () => void;
   children?: JSX.Element;
 }
@@ -106,6 +108,7 @@ export function configureAppWindow(options: ConfigureAppWindowOptions): Promise<
     singletonRoleSlot: options.singletonRoleSlot ?? false,
     placement: options.placement ?? (role === "secondary" ? "side_by_side_right" : "default"),
     anchorOffsetDp: options.anchorOffsetDp ?? 56,
+    hideMainWhileOpen: options.hideMainWhileOpen ?? false,
   });
 }
 
@@ -179,6 +182,7 @@ export function AppWindow(props: AppWindowProps) {
       singletonRoleSlot: props.singletonRoleSlot,
       placement: props.placement,
       anchorOffsetDp: props.anchorOffsetDp,
+      hideMainWhileOpen: props.hideMainWhileOpen,
     });
   }
   const useNeutralPrefix = supportsAppWindowProtocol();

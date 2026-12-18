@@ -340,12 +340,15 @@ class BatchDecoderAndWindowModelTest {
                 role = WindowRole.SECONDARY,
                 defaultWidthDp = 640f,
                 defaultHeightDp = 800f,
+                hideMainWhileOpen = true,
             )
         )
         val refreshed = host.findByKey("detail")!!
         assertEquals(640f, refreshed.defaultWidthDp, 0.001f)
         assertEquals(800f, refreshed.defaultHeightDp, 0.001f)
+        assertTrue(refreshed.hideMainWhileOpen)
         assertEquals(640f, host.latestSpecForRole(WindowRole.SECONDARY)!!.defaultWidthDp, 0.001f)
+        assertTrue(host.latestSpecForRole(WindowRole.SECONDARY)!!.hideMainWhileOpen)
     }
 
     @Test

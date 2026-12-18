@@ -14,7 +14,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -29,6 +32,8 @@ import com.longbridge.nsh.compose.render.LocalSpatialDecorator
 import com.longbridge.nsh.compose.render.NshWindowRootSurface
 import com.longbridge.nsh.compose.tree.NodeTree
 import com.longbridge.nsh.window.AndroidMultiWindowLifecycle
+import com.longbridge.nsh.window.MainWindowSuppressionCoordinator
+import com.longbridge.nsh.window.MainWindowVisibilityAction
 import com.longbridge.nsh.window.MultiWindowStageTracker
 import com.longbridge.nsh.window.PlanarStageConflictAction
 import com.longbridge.nsh.window.PlatformWindowDriver
@@ -46,6 +51,7 @@ import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.defaultColorScheme
 import com.pico.spatial.ui.design.windows.AlertDialog
 import com.pico.spatial.ui.foundation.dsl.Brightness
+import com.pico.spatial.ui.foundation.dsl.ContainerProxy
 import com.pico.spatial.ui.foundation.dsl.DefaultWindowContainer
 import com.pico.spatial.ui.foundation.dsl.Form
 import com.pico.spatial.ui.foundation.dsl.Immersion
@@ -154,6 +160,7 @@ class PicoSpatialRuntime @JvmOverloads constructor(
     val windowRegistry: WindowRegistry
         get() = session.windowRegistry
     val stageTracker: MultiWindowStageTracker = MultiWindowStageTracker()
+    val mainSuppressionCoordinator: MainWindowSuppressionCoordinator = MainWindowSuppressionCoordinator()
     val windowLifecycle: AndroidMultiWindowLifecycle = AndroidMultiWindowLifecycle(
         windowRegistry = windowRegistry,
         allStoppedDebounceMs = allStoppedDebounceMs,
@@ -163,6 +170,8 @@ class PicoSpatialRuntime @JvmOverloads constructor(
     }
     val toolbarItems = mutableStateListOf<SpatialToolbarItem>()
     val activeDialogs = mutableStateListOf<DecodedCommand.Dialog>()
+    var isMainWindowSuppressed: Boolean by mutableStateOf(false)
+        private set
 
     /** Invoked when JS declines to consume a Back press (`DefaultBack`) or requests app exit (`ExitApp`). */
     var onExitRequested: (() -> Unit)? = null
@@ -175,6 +184,7 @@ class PicoSpatialRuntime @JvmOverloads constructor(
     private val secondaryNavigators = ConcurrentHashMap<String, SpatialNavigator>()
     private val openingDescriptorByContainer = ConcurrentHashMap<String, WindowDescriptor>()
     private val companionWindows = ConcurrentHashMap<String, CompanionWindowEntry>()
+    private val companionTracker = PicoCompanionWindowTracker()
 
     private var minimizedMainWindow = false
     private val minimizedSecondaryContainers = CopyOnWriteArraySet<Pair<String, String>>()
@@ -182,6 +192,18 @@ class PicoSpatialRuntime @JvmOverloads constructor(
 
     init {
         windowRegistry.driver = this
+        windowRegistry.addListener(object : WindowRegistry.Listener {
+            override fun onSingletonSiblingEvicted(evicted: WindowDescriptor, replacement: WindowDescriptor) {
+                if (replacement.hideMainWhileOpen) {
+                    applyMainSuppressionAction(
+                        mainSuppressionCoordinator.onWindowOpenedOrUpdated(
+                            windowKey = replacement.windowKey,
+                            hideMainWhileOpen = true,
+                        )
+                    )
+                }
+            }
+        })
         windowLifecycle.activityClassifier = AndroidMultiWindowLifecycle.ActivityClassifier { activity ->
             classifyPicoActivity(activity)
         }
@@ -221,11 +243,23 @@ class PicoSpatialRuntime @JvmOverloads constructor(
         } else {
             PicoSdkContainerCompat.openWindowContainer(appContext, containerId, descriptor.windowKey, bundle)
         }
+        applyMainSuppressionAction(
+            mainSuppressionCoordinator.onWindowOpenedOrUpdated(
+                windowKey = descriptor.windowKey,
+                hideMainWhileOpen = descriptor.hideMainWhileOpen,
+            )
+        )
     }
 
     override fun updateWindow(descriptor: WindowDescriptor) {
         val containerId = containerIdForRole(descriptor.role) ?: return
         openingDescriptorByContainer[containerId] = descriptor
+        applyMainSuppressionAction(
+            mainSuppressionCoordinator.onWindowOpenedOrUpdated(
+                windowKey = descriptor.windowKey,
+                hideMainWhileOpen = descriptor.hideMainWhileOpen,
+            )
+        )
     }
 
     override fun closeWindow(descriptor: WindowDescriptor) {
@@ -236,22 +270,20 @@ class PicoSpatialRuntime @JvmOverloads constructor(
         } else {
             PicoSdkContainerCompat.closeWindowContainer(containerId, descriptor.windowKey)
         }
+        val replacedBySameSuppressingKey =
+            windowRegistry.findByKey(descriptor.windowKey)?.hideMainWhileOpen == true
+        if (!replacedBySameSuppressingKey) {
+            applyMainSuppressionAction(
+                mainSuppressionCoordinator.onWindowClosed(descriptor.windowKey)
+            )
+        }
     }
 
     override fun focusWindow(windowKey: String): Boolean {
         if (windowKey.isBlank()) return false
         if (windowKey == WindowRegistry.MAIN_KEY) {
-            var handled = false
-            primaryNavigator?.let { nav ->
-                if (PicoSdkContainerCompat.restoreWindowContainerForce(nav)) {
-                    handled = true
-                }
-            }
-            PicoSdkContainerCompat.getDefaultContainerName()?.let { defaultName ->
-                if (PicoSdkContainerCompat.restoreWindowContainerForce(defaultName, null)) {
-                    handled = true
-                }
-            }
+            var handled = restoreMainWindow()
+            mainSuppressionCoordinator.onMainWindowRestoredExternally()
             val liveMain = windowLifecycle.findActivityForWindow(WindowRegistry.MAIN_KEY)
             if (liveMain != null) {
                 moveActivityTaskToFront(liveMain)
@@ -337,6 +369,8 @@ class PicoSpatialRuntime @JvmOverloads constructor(
     fun isCompanionWindow(containerId: String?): Boolean =
         !containerId.isNullOrBlank() && companionWindows.containsKey(containerId)
 
+    internal fun companionContainerIdsSnapshot(): Set<String> = LinkedHashSet(companionWindows.keys)
+
     fun showCompanionWindow(containerId: String): Boolean =
         showCompanionWindow(context = null, containerId = containerId, tag = null)
 
@@ -350,21 +384,36 @@ class PicoSpatialRuntime @JvmOverloads constructor(
         }
 
         val nav = primaryNavigator
-        val restored = (nav != null && PicoSdkContainerCompat.restoreWindowContainerForce(nav, containerId, effectiveTag)) ||
-            PicoSdkContainerCompat.restoreWindowContainerForce(containerId, effectiveTag)
-        if (restored) return true
+        val presence = PicoSdkContainerCompat.probeLiveWindowContainer(containerId, effectiveTag)
+        val action = companionTracker.resolveShowAction(containerId, effectiveTag, presence)
+        if (action == CompanionShowAction.RESTORE_EXISTING) {
+            val restored = if (nav != null) {
+                PicoSdkContainerCompat.restoreWindowContainerForce(nav, containerId, effectiveTag)
+            } else {
+                PicoSdkContainerCompat.restoreWindowContainerForce(containerId, effectiveTag)
+            }
+            if (restored) {
+                companionTracker.markOpened(containerId, effectiveTag)
+                return true
+            }
+        }
 
         val bundle = Bundle().apply {
             putString(AndroidMultiWindowLifecycle.EXTRA_COMPANION_ID, containerId)
         }
         if (nav != null) {
-            return runCatching {
+            val opened = runCatching {
                 nav.openWindowContainer(containerId, effectiveTag, bundle)
                 true
             }.getOrDefault(false)
+            if (opened) {
+                companionTracker.markOpened(containerId, effectiveTag)
+            }
+            return opened
         }
         val targetContext = context ?: activeActivity() ?: appContext
         PicoSdkContainerCompat.openWindowContainer(targetContext, containerId, effectiveTag, bundle)
+        companionTracker.markOpened(containerId, effectiveTag)
         return true
     }
 
@@ -372,9 +421,17 @@ class PicoSpatialRuntime @JvmOverloads constructor(
     fun hideCompanionWindow(containerId: String, tag: String? = null): Boolean {
         if (containerId.isBlank()) return false
         val effectiveTag = tag ?: companionWindows[containerId]?.defaultTag
+        val presence = PicoSdkContainerCompat.probeLiveWindowContainer(containerId, effectiveTag)
+        val action = companionTracker.resolveHideAction(containerId, effectiveTag, presence)
+        if (action == CompanionHideAction.SKIP_ABSENT) {
+            return false
+        }
         val nav = primaryNavigator
-        val minimized = (nav != null && PicoSdkContainerCompat.minimizeWindowContainerSafe(nav, containerId, effectiveTag)) ||
+        val minimized = if (nav != null) {
+            PicoSdkContainerCompat.minimizeWindowContainerSafe(nav, containerId, effectiveTag)
+        } else {
             PicoSdkContainerCompat.minimizeWindowContainerSafe(containerId, effectiveTag)
+        }
         if (minimized) return true
         return closeCompanionWindow(containerId, effectiveTag)
     }
@@ -387,11 +444,18 @@ class PicoSpatialRuntime @JvmOverloads constructor(
         if (effectiveTag != null) {
             entry?.activeTags?.remove(effectiveTag)
         }
+        val hadLocalRecord = companionTracker.hasLocalRecord(containerId, effectiveTag)
+        val presence = PicoSdkContainerCompat.probeLiveWindowContainer(containerId, effectiveTag)
+        companionTracker.markClosed(containerId, effectiveTag)
+        if (presence == PicoSdkContainerCompat.ContainerPresence.ABSENT && !hadLocalRecord) {
+            return true
+        }
         val nav = primaryNavigator
         if (nav != null) {
             runCatching { nav.closeWindowContainer(containerId, effectiveTag) }
+        } else {
+            PicoSdkContainerCompat.closeWindowContainer(containerId, effectiveTag)
         }
-        PicoSdkContainerCompat.closeWindowContainer(containerId, effectiveTag)
         return true
     }
 
@@ -468,7 +532,14 @@ class PicoSpatialRuntime @JvmOverloads constructor(
                 PlanarStageConflictAction.CLOSE_BACKGROUNDED_STAGE_AND_RESTORE_WINDOWS -> {
                     closeImmersiveStageNow()
                 }
-                PlanarStageConflictAction.NONE -> {}
+                PlanarStageConflictAction.NONE -> {
+                    if (classification.role == AndroidMultiWindowLifecycle.ActivityRole.SECONDARY_PLANAR &&
+                        mainSuppressionCoordinator.shouldSuppressMainWindow &&
+                        !minimizedMainWindow
+                    ) {
+                        minimizeMainWindowForSuppression()
+                    }
+                }
             }
         }
     }
@@ -490,8 +561,24 @@ class PicoSpatialRuntime @JvmOverloads constructor(
     }
 
     fun noteActivityDestroyed(activity: Activity) {
+        val classification = windowLifecycle.classifyActivity(activity)
+        if (classification.role == AndroidMultiWindowLifecycle.ActivityRole.COMPANION) {
+            val companionId = PicoSdkContainerCompat.tryRetrieveContainer(activity)?.name
+                ?: runCatching {
+                    val intent = activity.intent
+                    intent?.getBundleExtra(AndroidMultiWindowLifecycle.EXTRA_PICO_DATA_BUNDLE)
+                        ?.getString(AndroidMultiWindowLifecycle.EXTRA_COMPANION_ID)
+                        ?: intent?.getStringExtra(AndroidMultiWindowLifecycle.EXTRA_COMPANION_ID)
+                }.getOrNull()
+            if (!companionId.isNullOrBlank()) {
+                companionTracker.markContainerClosedAllTags(companionId)
+            }
+        }
         val closedSecondaryKey = windowLifecycle.noteActivityDestroyed(activity)
         if (closedSecondaryKey != null) {
+            applyMainSuppressionAction(
+                mainSuppressionCoordinator.onWindowClosed(closedSecondaryKey)
+            )
             windowRegistry.findByKey(closedSecondaryKey)?.let { desc ->
                 session.requestCloseWindow(desc.rootNodeId)
             }
@@ -542,10 +629,12 @@ class PicoSpatialRuntime @JvmOverloads constructor(
 
     fun notifyStageOpenRequested() {
         stageTracker.onStageOpenRequested()
+        mainSuppressionCoordinator.onStageEntered()
     }
 
     fun notifyStageActivityStarted() {
         stageTracker.onStageActivityStarted()
+        mainSuppressionCoordinator.onStageEntered()
         windowLifecycle.noteStageStarted()
         stageController.notifyStageActive(true)
     }
@@ -614,8 +703,13 @@ class PicoSpatialRuntime @JvmOverloads constructor(
             } else {
                 Log.w(TAG, "openStage did not return Allowed: $opened")
                 stageTracker.onStageClosed()
+                val shouldRestoreMain = mainSuppressionCoordinator.onStageExited()
+                syncMainWindowSuppressedState()
                 windowLifecycle.noteStageStopped()
                 stageController.notifyStageActive(false)
+                if (shouldRestoreMain && minimizedMainWindow) {
+                    restoreMainWindow()
+                }
                 session.nshView.send("spatial.stage.event", mapOf("action" to "closed"))
             }
         }
@@ -626,6 +720,8 @@ class PicoSpatialRuntime @JvmOverloads constructor(
         val nav = primaryNavigator
         closeAllCompanionWindows()
         stageTracker.onStageClosed()
+        mainSuppressionCoordinator.onStageExited()
+        syncMainWindowSuppressedState()
         windowLifecycle.noteStageStopped()
         stageController.unbindSurface()
         stageController.notifyStageActive(false)
@@ -647,18 +743,66 @@ class PicoSpatialRuntime @JvmOverloads constructor(
     /**
      * Immediate deterministic Stage exit closure:
      * 1. Synchronously closes all registered companion windows;
-     * 2. Restores all planar workspace windows via [PicoSdkContainerCompat];
-     * 3. Invokes [closeImmersiveStage];
-     * 4. Posts next-frame `closeStage(STAGE_CONTAINER_ID)` + a second [restoreAllPlanarWindows] pass.
+     * 2. Marks Stage exited in [stageTracker] & [mainSuppressionCoordinator];
+     * 3. Restores planar workspace windows via [PicoSdkContainerCompat];
+     * 4. Invokes [closeImmersiveStage];
+     * 5. Posts next-frame `closeStage(STAGE_CONTAINER_ID)` + a second [restoreAllPlanarWindows] pass.
      */
     fun closeImmersiveStageNow() {
         closeAllCompanionWindows()
+        mainSuppressionCoordinator.onStageExited()
+        syncMainWindowSuppressedState()
         restoreAllPlanarWindows()
         closeImmersiveStage()
         mainHandler.post {
             PicoSdkContainerCompat.closeStageById(STAGE_CONTAINER_ID)
             restoreAllPlanarWindows()
         }
+    }
+
+    /**
+     * Temporarily minimizes only the primary `WindowContainer` (and hides its top `Augment` dock
+     * via [isMainWindowSuppressed]) while one or more `hideMainWhileOpen = true` windows are open.
+     */
+    fun minimizeMainWindowForSuppression(): Boolean {
+        val nav = primaryNavigator
+        var hidden = false
+        if (nav != null && PicoSdkContainerCompat.minimizeWindowContainerSafe(nav)) {
+            hidden = true
+        }
+        if (!hidden) {
+            PicoSdkContainerCompat.getDefaultContainerName()?.let { defaultName ->
+                if (PicoSdkContainerCompat.minimizeWindowContainerSafe(defaultName, null)) {
+                    hidden = true
+                }
+            }
+        }
+        if (hidden) {
+            minimizedMainWindow = true
+        }
+        return hidden
+    }
+
+    /**
+     * Restores visibility of the primary `WindowContainer`, bypassing PICO SDK's `"There is no stage open"`
+     * guard via [PicoSdkContainerCompat].
+     */
+    fun restoreMainWindow(): Boolean {
+        var restored = false
+        primaryNavigator?.let { nav ->
+            if (PicoSdkContainerCompat.restoreWindowContainerForce(nav)) {
+                restored = true
+            }
+        }
+        if (!restored) {
+            PicoSdkContainerCompat.getDefaultContainerName()?.let { defaultName ->
+                if (PicoSdkContainerCompat.restoreWindowContainerForce(defaultName, null)) {
+                    restored = true
+                }
+            }
+        }
+        minimizedMainWindow = false
+        return restored
     }
 
     /**
@@ -712,23 +856,19 @@ class PicoSpatialRuntime @JvmOverloads constructor(
     }
 
     /**
-     * Restores visibility of all planar workspace windows (primary + secondary + media), bypassing
-     * PICO SDK's `"There is no stage open"` guard via [PicoSdkContainerCompat] and excluding
-     * registered companion windows.
+     * Restores visibility of planar workspace windows, bypassing PICO SDK's `"There is no stage open"`
+     * guard via [PicoSdkContainerCompat], excluding registered companion windows, and keeping the
+     * primary window suppressed whenever at least one live `hideMainWhileOpen = true` window remains open.
      */
     override fun restoreAllPlanarWindows(): Int {
         var restored = 0
         val nav = primaryNavigator
-        if (nav != null && minimizedMainWindow) {
-            if (PicoSdkContainerCompat.restoreWindowContainerForce(nav)) {
+        val suppressMain = mainSuppressionCoordinator.shouldSuppressMainWindow && !stageTracker.isStageLogicalOpen
+
+        if (!suppressMain) {
+            if (restoreMainWindow()) {
                 restored++
             }
-            minimizedMainWindow = false
-        } else if (nav != null) {
-            if (PicoSdkContainerCompat.restoreWindowContainerForce(nav)) {
-                restored++
-            }
-            minimizedMainWindow = false
         }
 
         for (key in ArrayList(minimizedSecondaryNavigators)) {
@@ -755,7 +895,20 @@ class PicoSpatialRuntime @JvmOverloads constructor(
             }
         }
 
-        restored += PicoSdkContainerCompat.restoreAllRegisteredPlanarContainers(companionWindows.keys)
+        val excludedContainers = LinkedHashSet(companionWindows.keys)
+        if (suppressMain) {
+            PicoSdkContainerCompat.getDefaultContainerName()?.let { excludedContainers.add(it) }
+        }
+        restored += PicoSdkContainerCompat.restoreAllRegisteredPlanarContainers(excludedContainers)
+
+        // Safety net: never leave the user with zero visible windows if suppressing secondaries already died.
+        if (suppressMain && restored == 0 && !hasLiveSuppressingSecondaryWindow()) {
+            if (restoreMainWindow()) {
+                restored++
+            }
+            mainSuppressionCoordinator.onMainWindowRestoredExternally()
+            syncMainWindowSuppressedState()
+        }
         return restored
     }
 
@@ -883,6 +1036,41 @@ class PicoSpatialRuntime @JvmOverloads constructor(
         }
     }
 
+    private fun hasLiveSuppressingSecondaryWindow(): Boolean {
+        for (key in mainSuppressionCoordinator.activeSuppressingKeys) {
+            if (windowLifecycle.findActivityForWindow(key) != null || secondaryNavigators.containsKey(key)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun syncMainWindowSuppressedState() {
+        val suppressed = mainSuppressionCoordinator.shouldSuppressMainWindow
+        runOnMainThread {
+            if (isMainWindowSuppressed != suppressed) {
+                isMainWindowSuppressed = suppressed
+            }
+        }
+    }
+
+    private fun applyMainSuppressionAction(action: MainWindowVisibilityAction) {
+        syncMainWindowSuppressedState()
+        when (action) {
+            MainWindowVisibilityAction.MINIMIZE_MAIN -> runOnMainThread {
+                if (mainSuppressionCoordinator.shouldSuppressMainWindow && !stageTracker.isStageLogicalOpen) {
+                    minimizeMainWindowForSuppression()
+                }
+            }
+            MainWindowVisibilityAction.RESTORE_MAIN -> runOnMainThread {
+                if (!mainSuppressionCoordinator.shouldSuppressMainWindow && !stageTracker.isStageLogicalOpen) {
+                    restoreMainWindow()
+                }
+            }
+            MainWindowVisibilityAction.NONE -> {}
+        }
+    }
+
     private fun runOnMainThread(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             block()
@@ -908,6 +1096,7 @@ class PicoSpatialRuntime @JvmOverloads constructor(
                 val singletonSlot = (map["singletonRoleSlot"] as? Boolean) ?: false
                 val placement = WindowPlacementPolicy.fromWire(map["placement"] as? String, role)
                 val anchorOffset = (map["anchorOffsetDp"] as? Number)?.toFloat() ?: WindowDefaults.ANCHOR_OFFSET_DP
+                val hideMain = (map["hideMainWhileOpen"] as? Boolean) ?: false
                 windowRegistry.declareWindowSpec(
                     WindowSpec(
                         key = key,
@@ -920,6 +1109,7 @@ class PicoSpatialRuntime @JvmOverloads constructor(
                         singletonRoleSlot = singletonSlot,
                         placement = placement,
                         anchorOffsetDp = anchorOffset,
+                        hideMainWhileOpen = hideMain,
                     )
                 )
             }
@@ -1033,7 +1223,10 @@ fun SpatialAppScope.mountNshSpatialApp(
                         isFrostedGlassWindow = true,
                     )
 
-                    if (runtime.toolbarItems.isNotEmpty() && !runtime.stageController.isStageActive) {
+                    if (runtime.toolbarItems.isNotEmpty() &&
+                        !runtime.stageController.isStageActive &&
+                        !runtime.isMainWindowSuppressed
+                    ) {
                         PicoSpatialTopNavigationDock(
                             items = runtime.toolbarItems.toList(),
                             accentColor = colorScheme.interaction,
@@ -1082,8 +1275,8 @@ fun SpatialAppScope.mountNshSpatialApp(
     }
 
     // 2. Side-by-Side Secondary Frosted-Glass Windows (`<AppWindow role="secondary" />`)
-    // Placed to the right of the primary workspace window (`anchorOffsetDp`, default 56dp),
-    // excluding secondary/media/companion containers from anchor selection.
+    // Consumes WindowPlacementPolicy consistently (defaulting to SIDE_BY_SIDE_RIGHT with
+    // anchorOffsetDp = 56dp), excluding secondary/media/companion containers from anchor selection.
     WindowContainer(
         id = PicoSpatialRuntime.SECONDARY_CONTAINER_ID,
         form = Form.Planar,
@@ -1094,23 +1287,17 @@ fun SpatialAppScope.mountNshSpatialApp(
             )
             val widthDp = (target?.defaultWidthDp ?: WindowDefaults.SECONDARY_WIDTH_DP).coerceIn(420f, 1800f)
             val heightDp = (target?.defaultHeightDp ?: WindowDefaults.SECONDARY_HEIGHT_DP).coerceIn(420f, 1400f)
-            val placementPolicy = target?.placement ?: WindowPlacementPolicy.SIDE_BY_SIDE_RIGHT
-            val offsetDp = (target?.anchorOffsetDp ?: WindowDefaults.ANCHOR_OFFSET_DP).coerceAtLeast(0f)
             defaultSize = WindowContainerSize(width = widthDp.dp, height = heightDp.dp)
             resizeType = ContainerResizeType.ContentMinSize
             enableMaterialBackground = target?.frostedGlass ?: true
             defaultCaptionBarType = CaptionBarType.Default
             placement = {
-                if (placementPolicy == WindowPlacementPolicy.SIDE_BY_SIDE_RIGHT) {
-                    val anchor = containers.firstOrNull {
-                        it.id != PicoSpatialRuntime.SECONDARY_CONTAINER_ID &&
-                            it.id != PicoSpatialRuntime.MEDIA_CONTAINER_ID &&
-                            !runtime.isCompanionWindow(it.id)
-                    }
-                    if (anchor != null) Placement.right(anchor, offset = offsetDp.dp) else Placement.none()
-                } else {
-                    Placement.none()
-                }
+                resolvePicoContainerPlacement(
+                    runtime = runtime,
+                    role = WindowRole.SECONDARY,
+                    target = target,
+                    containers = containers,
+                )
             }
         },
     ) {
@@ -1124,6 +1311,8 @@ fun SpatialAppScope.mountNshSpatialApp(
     }
 
     // 3. Independent Borderless 2D Floating Media Window (`<AppWindow role="media" />`)
+    // Consumes the same WindowPlacementPolicy resolver (defaulting to system default / centered,
+    // and honoring explicit SIDE_BY_SIDE_RIGHT, CENTERED, FLOATING, or DEFAULT policies).
     WindowContainer(
         id = PicoSpatialRuntime.MEDIA_CONTAINER_ID,
         form = Form.Planar,
@@ -1138,6 +1327,14 @@ fun SpatialAppScope.mountNshSpatialApp(
             resizeType = ContainerResizeType.ContentMinSize
             enableMaterialBackground = target?.frostedGlass ?: false
             defaultCaptionBarType = CaptionBarType.Default
+            placement = {
+                resolvePicoContainerPlacement(
+                    runtime = runtime,
+                    role = WindowRole.MEDIA_PANEL,
+                    target = target,
+                    containers = containers,
+                )
+            }
         },
     ) {
         val windowKey = this.bundle?.getString(PicoSpatialRuntime.EXTRA_WINDOW_KEY)
@@ -1202,6 +1399,27 @@ fun SpatialAppScope.mountNshSpatialApp(
     stageContent = stageContent,
     extraContainers = extraContainers,
 )
+
+private fun resolvePicoContainerPlacement(
+    runtime: PicoSpatialRuntime,
+    role: WindowRole,
+    target: WindowDescriptor?,
+    containers: List<ContainerProxy>,
+): Placement {
+    val resolved = PicoWindowPlacementResolver.resolve(
+        role = role,
+        descriptor = target,
+        availableContainerIds = containers.map { it.id },
+        excludedContainerIds = runtime.companionContainerIdsSnapshot(),
+    )
+    if (resolved.kind == ResolvedContainerPlacementKind.RIGHT_OF_ANCHOR) {
+        val anchor = containers.firstOrNull { it.id == resolved.anchorContainerId }
+        if (anchor != null) {
+            return Placement.right(anchor, offset = resolved.offsetDp.dp)
+        }
+    }
+    return Placement.none()
+}
 
 @Composable
 private fun WindowContainerConstraintsScope.SecondarySpatialWindowContent(
