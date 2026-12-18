@@ -3,6 +3,12 @@ package com.longbridge.nsh.compose.render
 import android.content.Context
 import android.os.SystemClock
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import androidx.compose.foundation.Canvas
@@ -48,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
@@ -335,21 +342,22 @@ internal data class FrostedGlassTextPaintStyle(
     val applyEtchedShadow: Boolean,
 )
 
-internal const val FROSTED_TEXT_ETCHED_SHADOW_RADIUS_DP = 2.4f
-internal const val FROSTED_TEXT_ETCHED_SHADOW_DY_DP = 0.8f
-internal const val FROSTED_TEXT_ETCHED_SHADOW_COLOR_ARGB = 0x46221C16
+internal const val FROSTED_TEXT_ETCHED_SHADOW_RADIUS_DP = 2.8f
+internal const val FROSTED_TEXT_ETCHED_SHADOW_DY_DP = 0.9f
+internal const val FROSTED_TEXT_ETCHED_SHADOW_COLOR_ARGB = 0x6A1E1813
 
 /**
  * Applies visionOS-style vibrancy lift and etched optical micro-shadow decisions for text rendered
  * on luminous frosted white-glass surfaces:
- * - Dark-theme legacy neutral mid-grays (`alpha >= 0x80`, all RGB in `0x58..0xCC`, chroma `<= 28`,
- *   such as `#747983`, `#78818E`, `#8E97A4`, `#B7B7B7`, `#B8C0CC`) lift cleanly to frosted pearl
- *   whites (`0xDCFFFFFF` for darker grays, `0xF0FFFFFF` for lighter silver grays, scaled by source
- *   alpha) so secondary metadata stays effortlessly legible on frosted white glass.
+ * - Dark-theme legacy neutral mid-grays & silver grays (`alpha >= 0x70`, all RGB in `0x48..0xD8`,
+ *   chroma `<= 34`, covering `#5E6470`, `#747983`, `#78818E`, `#8E97A4`, `#A2A5AD`, `#B6B6B6`,
+ *   `#C8CDD6`) lift cleanly to high-contrast pearl whites (`0xECFFFFFF` for darker grays `avg < 0x98`,
+ *   `0xF8FFFFFF` for lighter silver grays `avg >= 0x98`, scaled by source alpha with an `0xE0` floor
+ *   whenever source `alpha >= 0x90`) so secondary metadata never vanishes on frosted white glass.
  * - Dark ink (e.g. `#090A0D` / `#000000` on light buttons, `max <= 0x38`) and saturated semantic
  *   colors (red/green/amber/blue) keep their exact original color untouched.
  * - Light/white text (Rec.709 relative luminance `> 0.55f` and `alpha >= 0x60`) receives a delicate
- *   2.4dp warm-umber etched micro-shadow so glyphs stay razor-sharp even in front of bright walls;
+ *   2.8dp warm-umber etched micro-shadow so glyphs stay razor-sharp even in front of bright walls;
  *   dark ink (`luminance <= 0.55f`) receives no shadow.
  */
 internal fun resolveFrostedGlassTextPaintStyle(argb: Int): FrostedGlassTextPaintStyle {
@@ -362,15 +370,16 @@ internal fun resolveFrostedGlassTextPaintStyle(argb: Int): FrostedGlassTextPaint
     val chroma = maxChannel - minChannel
 
     val resolvedArgb = if (
-        alpha >= 0x80 &&
-        r in 0x58..0xCC &&
-        g in 0x58..0xCC &&
-        b in 0x58..0xCC &&
-        chroma <= 28
+        alpha >= 0x70 &&
+        r in 0x48..0xD8 &&
+        g in 0x48..0xD8 &&
+        b in 0x48..0xD8 &&
+        chroma <= 34
     ) {
         val avg = (r + g + b) / 3
-        val liftedAlpha = if (avg < 0x96) 0xDC else 0xF0
-        val finalAlpha = ((liftedAlpha * alpha + 127) / 255).coerceIn(0, 255)
+        val liftedAlpha = if (avg < 0x98) 0xEC else 0xF8
+        val scaledAlpha = ((liftedAlpha * alpha + 127) / 255).coerceIn(0, 255)
+        val finalAlpha = if (alpha >= 0x90) maxOf(scaledAlpha, 0xE0) else scaledAlpha
         (finalAlpha shl 24) or 0x00FFFFFF
     } else {
         argb
@@ -386,6 +395,245 @@ internal fun resolveFrostedGlassTextPaintStyle(argb: Int): FrostedGlassTextPaint
     return FrostedGlassTextPaintStyle(
         colorArgb = resolvedArgb,
         applyEtchedShadow = applyShadow,
+    )
+}
+
+internal const val GLASS_NATIVE_ID_PREFIX = "nsh:glass:"
+
+/**
+ * Resolves whether a node and its descendants render inside a frosted-glass optical context.
+ * Activates automatically whenever an ancestor is already frosted OR the node itself declares a
+ * localized frosted-glass capsule (`nativeID = "nsh:glass:*"`) inside a non-frosted window.
+ */
+internal fun resolveEffectiveFrostedGlassContext(
+    parentInFrostedGlassContext: Boolean,
+    nativeId: String?,
+): Boolean = parentInFrostedGlassContext || (nativeId?.startsWith(GLASS_NATIVE_ID_PREFIX) == true)
+
+internal data class TextColorSpanRun(
+    val start: Int,
+    val end: Int,
+    val flags: Int,
+    val colorArgb: Int,
+)
+
+internal data class FrostedSpanRewriteSpec(
+    val start: Int,
+    val end: Int,
+    val flags: Int,
+    val originalColorArgb: Int,
+    val resolvedColorArgb: Int,
+    val applyEtchedShadow: Boolean,
+)
+
+internal data class FrostedSpannedTextPlan(
+    val spans: List<FrostedSpanRewriteSpec>,
+    val hasColorChange: Boolean,
+    val applyEtchedShadow: Boolean,
+)
+
+/**
+ * Pure planner resolving lifted [ForegroundColorSpan] colors and etched shadow eligibility for
+ * Android `Spanned` text layouts drawn inside a frosted-glass context.
+ *
+ * Android's `TextLine` invokes `ForegroundColorSpan.updateDrawState(workPaint)` per run, which
+ * overrides `layout.paint.color` back to the span's original color (e.g. `#B6B6B6` or `#A2A5AD`)
+ * while preserving `workPaint`'s shadow layer. Rewriting the spans in a cached `StaticLayout` copy
+ * ensures every run receives frosted vibrancy lift without per-frame allocation.
+ */
+internal fun planFrostedSpannedText(
+    textLength: Int,
+    baseColorArgb: Int,
+    overrideColorArgb: Int?,
+    existingSpans: List<TextColorSpanRun>,
+): FrostedSpannedTextPlan {
+    if (overrideColorArgb != null) {
+        val overrideStyle = resolveFrostedGlassTextPaintStyle(overrideColorArgb)
+        val specs = existingSpans.map { run ->
+            FrostedSpanRewriteSpec(
+                start = run.start,
+                end = run.end,
+                flags = run.flags,
+                originalColorArgb = run.colorArgb,
+                resolvedColorArgb = overrideStyle.colorArgb,
+                applyEtchedShadow = overrideStyle.applyEtchedShadow,
+            )
+        }
+        return FrostedSpannedTextPlan(
+            spans = specs,
+            hasColorChange = specs.any { it.resolvedColorArgb != it.originalColorArgb },
+            applyEtchedShadow = overrideStyle.applyEtchedShadow,
+        )
+    }
+
+    val baseStyle = resolveFrostedGlassTextPaintStyle(baseColorArgb)
+    if (existingSpans.isEmpty()) {
+        return FrostedSpannedTextPlan(
+            spans = emptyList(),
+            hasColorChange = false,
+            applyEtchedShadow = baseStyle.applyEtchedShadow,
+        )
+    }
+
+    val specs = existingSpans.map { run ->
+        val lifted = resolveFrostedGlassTextPaintStyle(run.colorArgb)
+        FrostedSpanRewriteSpec(
+            start = run.start,
+            end = run.end,
+            flags = run.flags,
+            originalColorArgb = run.colorArgb,
+            resolvedColorArgb = lifted.colorArgb,
+            applyEtchedShadow = lifted.applyEtchedShadow,
+        )
+    }
+
+    val anySpanWantsShadow = specs.any { it.applyEtchedShadow }
+    val applyShadow = if (anySpanWantsShadow) {
+        true
+    } else {
+        // Only fall back to base paint shadow if some part of the text is not covered by a color span
+        // (so dark ink spans covering a whole light button never inherit an unwanted shadow).
+        val coveredWhole = isRangeFullyCovered(textLength, existingSpans)
+        !coveredWhole && baseStyle.applyEtchedShadow
+    }
+
+    return FrostedSpannedTextPlan(
+        spans = specs,
+        hasColorChange = specs.any { it.resolvedColorArgb != it.originalColorArgb },
+        applyEtchedShadow = applyShadow,
+    )
+}
+
+private fun isRangeFullyCovered(textLength: Int, spans: List<TextColorSpanRun>): Boolean {
+    if (textLength <= 0) return spans.isNotEmpty()
+    val sorted = spans.filter { it.end > it.start }.sortedBy { it.start }
+    var coveredUntil = 0
+    for (run in sorted) {
+        if (run.start > coveredUntil) return false
+        if (run.end > coveredUntil) coveredUntil = run.end
+        if (coveredUntil >= textLength) return true
+    }
+    return coveredUntil >= textLength
+}
+
+internal data class ResolvedFrostedTextLayout(
+    val layout: Layout,
+    val applyEtchedShadow: Boolean,
+)
+
+/**
+ * Builds and returns a cached [Layout] whose [ForegroundColorSpan]s have been lifted for
+ * frosted-glass legibility when needed, reusing [source] with zero allocation when no span color
+ * changes.
+ */
+internal fun resolveFrostedTextLayout(
+    source: Layout,
+    overrideColorArgb: Int?,
+): ResolvedFrostedTextLayout {
+    val spanned = source.text as? Spanned
+    val existingSpans = if (spanned != null && spanned.isNotEmpty()) {
+        spanned.getSpans(0, spanned.length, ForegroundColorSpan::class.java)
+            ?.map { span ->
+                TextColorSpanRun(
+                    start = spanned.getSpanStart(span).coerceIn(0, spanned.length),
+                    end = spanned.getSpanEnd(span).coerceIn(0, spanned.length),
+                    flags = spanned.getSpanFlags(span),
+                    colorArgb = span.foregroundColor,
+                )
+            }
+            .orEmpty()
+    } else {
+        emptyList()
+    }
+
+    val plan = planFrostedSpannedText(
+        textLength = source.text?.length ?: 0,
+        baseColorArgb = source.paint.color,
+        overrideColorArgb = overrideColorArgb,
+        existingSpans = existingSpans,
+    )
+
+    if (!plan.hasColorChange || spanned == null) {
+        return ResolvedFrostedTextLayout(
+            layout = source,
+            applyEtchedShadow = plan.applyEtchedShadow,
+        )
+    }
+
+    val spannable = SpannableString(spanned)
+    for (oldSpan in spannable.getSpans(0, spannable.length, ForegroundColorSpan::class.java)) {
+        spannable.removeSpan(oldSpan)
+    }
+    for (spec in plan.spans) {
+        if (spec.end > spec.start) {
+            spannable.setSpan(
+                ForegroundColorSpan(spec.resolvedColorArgb),
+                spec.start,
+                spec.end,
+                spec.flags,
+            )
+        }
+    }
+
+    val copiedPaint = TextPaint(source.paint).apply {
+        color = resolveFrostedGlassTextPaintStyle(overrideColorArgb ?: source.paint.color).colorArgb
+    }
+    val includePad = source.topPadding != 0 || source.bottomPadding != 0
+    val lineCount = source.lineCount.coerceAtLeast(1)
+    val hasEllipsis = (0 until lineCount).any { line -> source.getEllipsisCount(line) > 0 }
+
+    val builder = StaticLayout.Builder
+        .obtain(spannable, 0, spannable.length, copiedPaint, source.width.coerceAtLeast(0))
+        .setAlignment(source.alignment)
+        .setLineSpacing(source.spacingAdd, source.spacingMultiplier)
+        .setIncludePad(includePad)
+        .setEllipsizedWidth(source.ellipsizedWidth.coerceAtLeast(0))
+    if (hasEllipsis) {
+        builder.setMaxLines(lineCount)
+        builder.setEllipsize(TextUtils.TruncateAt.END)
+    }
+
+    return ResolvedFrostedTextLayout(
+        layout = builder.build(),
+        applyEtchedShadow = plan.applyEtchedShadow,
+    )
+}
+
+internal data class FrostedInputPaintStyle(
+    val textColorArgb: Int,
+    val textApplyEtchedShadow: Boolean,
+    val placeholderColorArgb: Int,
+    val placeholderApplyEtchedShadow: Boolean,
+)
+
+/**
+ * Resolves input text and placeholder paint styles for `<TextInput>` nodes, applying frosted-glass
+ * vibrancy lift and etched shadow when rendered inside a frosted-glass surface.
+ */
+internal fun resolveFrostedInputPaintStyle(
+    rawTextColorArgb: Int?,
+    rawPlaceholderColorArgb: Int?,
+    inFrostedGlassContext: Boolean,
+): FrostedInputPaintStyle {
+    val baseTextArgb = rawTextColorArgb ?: 0xFFFFFFFF.toInt()
+    if (!inFrostedGlassContext) {
+        val defaultPhArgb = rawPlaceholderColorArgb ?: (((((baseTextArgb ushr 24) and 0xFF) * 0.45f).roundToInt().coerceIn(0, 255) shl 24) or (baseTextArgb and 0x00FFFFFF))
+        return FrostedInputPaintStyle(
+            textColorArgb = baseTextArgb,
+            textApplyEtchedShadow = false,
+            placeholderColorArgb = defaultPhArgb,
+            placeholderApplyEtchedShadow = false,
+        )
+    }
+
+    val textStyle = resolveFrostedGlassTextPaintStyle(baseTextArgb)
+    val basePhArgb = rawPlaceholderColorArgb ?: (((((textStyle.colorArgb ushr 24) and 0xFF) * 0.45f).roundToInt().coerceIn(0, 255) shl 24) or (textStyle.colorArgb and 0x00FFFFFF))
+    val phStyle = resolveFrostedGlassTextPaintStyle(basePhArgb)
+    return FrostedInputPaintStyle(
+        textColorArgb = textStyle.colorArgb,
+        textApplyEtchedShadow = textStyle.applyEtchedShadow,
+        placeholderColorArgb = phStyle.colorArgb,
+        placeholderApplyEtchedShadow = phStyle.applyEtchedShadow,
     )
 }
 
@@ -542,6 +790,10 @@ fun ComposeNodeSubtree(
     val frame = node.frame
     val density = LocalDensity.current
     val decorator = LocalSpatialDecorator.current
+    val effectiveFrostedContext = resolveEffectiveFrostedGlassContext(
+        parentInFrostedGlassContext = inFrostedGlassContext,
+        nativeId = node.nativeId,
+    )
 
     val peMode = node.pointerEvents
     val selfAcceptsPointer = !pointerEventsBlocked &&
@@ -1020,7 +1272,7 @@ fun ComposeNodeSubtree(
             modifier = mod,
             pointerEventsBlocked = childrenBlockPointer,
             selfA11yBlocked = a11yBlocked,
-            inFrostedGlassContext = inFrostedGlassContext,
+            inFrostedGlassContext = effectiveFrostedContext,
         )
         NodeKinds.IMAGE -> RenderImageNode(
             session = session,
@@ -1028,23 +1280,29 @@ fun ComposeNodeSubtree(
             modifier = mod,
             pointerEventsBlocked = childrenBlockPointer,
             selfA11yBlocked = a11yBlocked,
-            inFrostedGlassContext = inFrostedGlassContext,
+            inFrostedGlassContext = effectiveFrostedContext,
         )
         NodeKinds.CANVAS -> RenderCanvasNode(
             session = session,
             node = node,
             modifier = mod,
             pointerEventsBlocked = childrenBlockPointer,
-            inFrostedGlassContext = inFrostedGlassContext,
+            inFrostedGlassContext = effectiveFrostedContext,
         )
         NodeKinds.SCROLL -> RenderScrollNode(
             session = session,
             node = node,
             modifier = mod,
             pointerEventsBlocked = childrenBlockPointer,
-            inFrostedGlassContext = inFrostedGlassContext,
+            inFrostedGlassContext = effectiveFrostedContext,
         )
-        NodeKinds.INPUT -> RenderInputNode(session, node, mod, pointerEventsBlocked = a11yBlocked)
+        NodeKinds.INPUT -> RenderInputNode(
+            session = session,
+            node = node,
+            modifier = mod,
+            pointerEventsBlocked = a11yBlocked,
+            inFrostedGlassContext = effectiveFrostedContext,
+        )
         NodeKinds.STACK -> RenderStackNode(
             session = session,
             node = node,
@@ -1054,7 +1312,7 @@ fun ComposeNodeSubtree(
             windowHeightDp = windowHeightDp,
             pointerEventsBlocked = childrenBlockPointer,
             glassRootTinted = nextGlassRootTinted,
-            inFrostedGlassContext = inFrostedGlassContext,
+            inFrostedGlassContext = effectiveFrostedContext,
         )
         NodeKinds.COMPONENT -> RenderComponentNode(session, node, mod, !selfAcceptsPointer || childrenBlockPointer)
         else -> RenderBoxChildren(
@@ -1068,7 +1326,7 @@ fun ComposeNodeSubtree(
             contentOffsetXDp = childOutset.leftDp,
             contentOffsetYDp = childOutset.topDp,
             glassRootTinted = nextGlassRootTinted,
-            inFrostedGlassContext = inFrostedGlassContext,
+            inFrostedGlassContext = effectiveFrostedContext,
         )
     }
 }
@@ -1250,12 +1508,20 @@ private fun RenderTextNode(
                 textData.hasUniformColor -> textData.uniformColorArgb
                 else -> null
             }
+            val frostedLayoutResult = remember(androidLayout, overrideColor, inFrostedGlassContext) {
+                if (inFrostedGlassContext) {
+                    resolveFrostedTextLayout(androidLayout, overrideColor)
+                } else {
+                    null
+                }
+            }
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawIntoCanvas { canvas ->
                     val nc = canvas.nativeCanvas
                     nc.save()
                     nc.translate(textData.xDp * density, textData.yDp * density)
-                    val paint = androidLayout.paint
+                    val layoutToDraw = frostedLayoutResult?.layout ?: androidLayout
+                    val paint = layoutToDraw.paint
                     val prevColor = paint.color
                     val baseColor = overrideColor ?: prevColor
                     val frostedStyle = if (inFrostedGlassContext) {
@@ -1264,7 +1530,11 @@ private fun RenderTextNode(
                         null
                     }
                     val effectiveColor = frostedStyle?.colorArgb ?: baseColor
-                    val appliedShadow = frostedStyle?.applyEtchedShadow == true
+                    val appliedShadow = if (inFrostedGlassContext) {
+                        frostedLayoutResult?.applyEtchedShadow ?: (frostedStyle?.applyEtchedShadow == true)
+                    } else {
+                        false
+                    }
                     if (effectiveColor != prevColor) {
                         paint.color = effectiveColor
                     }
@@ -1277,7 +1547,7 @@ private fun RenderTextNode(
                         )
                     }
                     try {
-                        androidLayout.draw(nc)
+                        layoutToDraw.draw(nc)
                     } finally {
                         if (appliedShadow) {
                             paint.clearShadowLayer()
@@ -1488,6 +1758,7 @@ private fun RenderInputNode(
     node: NodeState,
     modifier: Modifier,
     pointerEventsBlocked: Boolean = false,
+    inFrostedGlassContext: Boolean = false,
 ) {
     val cfg = node.inputConfig
     var localText by remember(node.id) { mutableStateOf(node.inputValue) }
@@ -1527,7 +1798,17 @@ private fun RenderInputNode(
         }
     }
 
-    val textColor = cfg?.textColorArgb?.let { Color(it) } ?: Color.White
+    val inputPaintStyle = resolveFrostedInputPaintStyle(
+        rawTextColorArgb = cfg?.textColorArgb,
+        rawPlaceholderColorArgb = cfg?.placeholderColorArgb,
+        inFrostedGlassContext = inFrostedGlassContext,
+    )
+    val textColor = Color(inputPaintStyle.textColorArgb)
+    val etchedShadow = Shadow(
+        color = Color(FROSTED_TEXT_ETCHED_SHADOW_COLOR_ARGB),
+        offset = Offset(0f, 1.5f),
+        blurRadius = 4f,
+    )
     val fontSize = (cfg?.fontSizeSp ?: 16f).sp
     val weight = FontWeight((cfg?.fontWeight ?: 400).coerceIn(100, 900))
     val fontStyle = if (cfg?.italic == true) FontStyle.Italic else FontStyle.Normal
@@ -1550,6 +1831,7 @@ private fun RenderInputNode(
             fontSize = fontSize,
             fontWeight = weight,
             fontStyle = fontStyle,
+            shadow = if (inputPaintStyle.textApplyEtchedShadow) etchedShadow else null,
         ),
         cursorBrush = SolidColor(textColor),
         visualTransformation = if (cfg?.secure == true) PasswordVisualTransformation() else VisualTransformation.None,
@@ -1576,10 +1858,14 @@ private fun RenderInputNode(
         decorationBox = { inner ->
             Box(modifier = Modifier.fillMaxSize()) {
                 if (localText.isEmpty() && !cfg?.placeholder.isNullOrEmpty()) {
-                    val phColor = cfg?.placeholderColorArgb?.let { Color(it) } ?: textColor.copy(alpha = 0.45f)
+                    val phColor = Color(inputPaintStyle.placeholderColorArgb)
                     androidx.compose.foundation.text.BasicText(
                         text = cfg?.placeholder ?: "",
-                        style = TextStyle(color = phColor, fontSize = fontSize),
+                        style = TextStyle(
+                            color = phColor,
+                            fontSize = fontSize,
+                            shadow = if (inputPaintStyle.placeholderApplyEtchedShadow) etchedShadow else null,
+                        ),
                     )
                 }
                 inner()

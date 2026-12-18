@@ -186,15 +186,29 @@ class PicoSpatialHoverPolicyTest {
     }
 
     @Test
-    fun `top spatial dock uses luminous white frosted glass tokens with automatic hardware highlight`() {
+    fun `top spatial dock uses skybox-calibrated warm champagne frosted glass tokens with automatic hardware highlight`() {
         assertEquals(Material.Regular, PicoSpatialDockGlassTokens.TrackMaterial)
         assertEquals(MaterialHighlight.Automatic, PicoSpatialDockGlassTokens.TrackMaterialHighlight)
-        assertTrue(PicoSpatialDockGlassTokens.TrackTintTop.red >= 0.95f)
-        assertTrue(PicoSpatialDockGlassTokens.TrackTintTop.alpha <= 0.35f)
-        assertTrue(PicoSpatialDockGlassTokens.TrackTintBottom.red >= 0.90f)
+        assertEquals(Color(0x54787066), PicoSpatialDockGlassTokens.TrackWarmSubstrateTop)
+        assertEquals(Color(0x685C544B), PicoSpatialDockGlassTokens.TrackWarmSubstrateBottom)
+        assertEquals(Color(0x18FFFFFF), PicoSpatialDockGlassTokens.TrackTintTop)
+        assertEquals(Color(0x00FFFFFF), PicoSpatialDockGlassTokens.TrackTintBottom)
+        assertEquals(Color(0x82FFFFFF), PicoSpatialDockGlassTokens.TrackBorderTop)
+        assertEquals(Color(0x38FFFFFF), PicoSpatialDockGlassTokens.TrackBorderBottom)
+        assertEquals(Color(0x52FFFFFF), PicoSpatialDockGlassTokens.SelectedPillTop)
+        assertEquals(Color(0x34FFFFFF), PicoSpatialDockGlassTokens.SelectedPillBottom)
+        assertEquals(Color(0x78FFFFFF), PicoSpatialDockGlassTokens.SelectedPillBorder)
         assertEquals(Color.White, PicoSpatialDockGlassTokens.SelectedFg)
         assertEquals(Color(0xEBFFFFFF), PicoSpatialDockGlassTokens.IdleFg)
         assertEquals(Color.White, PicoSpatialDockGlassTokens.BadgeFg)
         assertEquals(Color.White, PicoSpatialDockGlassTokens.DotBadgeColor)
+        assertEquals(Color(0x661C1712), PicoSpatialDockGlassTokens.IconEtchedShadow)
+        assertEquals(Color(0x741E1813), PicoSpatialDockGlassTokens.TextEtchedShadow)
+    }
+
+    @Test
+    fun `main window surface alpha turns transparent while suppressed and restores cleanly`() {
+        assertEquals(0f, resolveMainWindowSurfaceAlpha(isMainWindowSuppressed = true), 0.0001f)
+        assertEquals(1f, resolveMainWindowSurfaceAlpha(isMainWindowSuppressed = false), 0.0001f)
     }
 }

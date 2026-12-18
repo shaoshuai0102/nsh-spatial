@@ -50,23 +50,23 @@ private val DefaultDockAccent = Color(0xFFE5A00D)
 internal object PicoSpatialDockGlassTokens {
     val TrackMaterial: Material = Material.Regular
     val TrackMaterialHighlight: MaterialHighlight = MaterialHighlight.Automatic
-    val TrackWarmSubstrateTop = Color(0x18F5F7FC)
-    val TrackWarmSubstrateBottom = Color(0x2A8E867C)
-    val TrackTintTop = Color(0x42FFFFFF)
-    val TrackTintBottom = Color(0x24F6F1EA)
-    val TrackBorderTop = Color(0x7AFFFFFF)
-    val TrackBorderBottom = Color(0x30FFFFFF)
-    val SelectedPillTop = Color(0x5CFFFFFF)
-    val SelectedPillBottom = Color(0x3AFFFFFF)
-    val SelectedPillBorder = Color(0x6EFFFFFF)
+    val TrackWarmSubstrateTop = Color(0x54787066)
+    val TrackWarmSubstrateBottom = Color(0x685C544B)
+    val TrackTintTop = Color(0x18FFFFFF)
+    val TrackTintBottom = Color(0x00FFFFFF)
+    val TrackBorderTop = Color(0x82FFFFFF)
+    val TrackBorderBottom = Color(0x38FFFFFF)
+    val SelectedPillTop = Color(0x52FFFFFF)
+    val SelectedPillBottom = Color(0x34FFFFFF)
+    val SelectedPillBorder = Color(0x78FFFFFF)
     val SelectedFg = Color.White
     val IdleFg = Color(0xEBFFFFFF)
     val BadgeSelectedBg = Color(0x38FFFFFF)
     val BadgeIdleBg = Color(0x2CFFFFFF)
     val BadgeFg = Color.White
     val DotBadgeColor = Color.White
-    val IconEtchedShadow = Color(0x381E1A16)
-    val TextEtchedShadow = Color(0x42221C16)
+    val IconEtchedShadow = Color(0x661C1712)
+    val TextEtchedShadow = Color(0x741E1813)
 }
 
 /**

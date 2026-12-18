@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -1188,6 +1189,9 @@ class PicoSpatialRuntime @JvmOverloads constructor(
     }
 }
 
+internal fun resolveMainWindowSurfaceAlpha(isMainWindowSuppressed: Boolean): Float =
+    if (isMainWindowSuppressed) 0f else 1f
+
 /**
  * Mounts an entire NSH multi-window spatial application into PICO OS 6's [SpatialAppScope].
  *
@@ -1215,6 +1219,17 @@ fun SpatialAppScope.mountNshSpatialApp(
         LaunchedEffect(navigator) {
             runtime.attachNavigator(navigator)
         }
+        LaunchedEffect(runtime.isMainWindowSuppressed, navigator) {
+            if (runtime.isMainWindowSuppressed && !runtime.stageController.isStageActive) {
+                var attempts = 0
+                while (attempts < 8 && runtime.isMainWindowSuppressed && !runtime.stageController.isStageActive) {
+                    val hidden = runtime.minimizeMainWindowForSuppression()
+                    if (hidden && attempts >= 1) break
+                    attempts++
+                    delay(60L)
+                }
+            }
+        }
         CompositionLocalProvider(LocalSpatialDecorator provides PicoSpatialDecorator) {
             PicoTheme(colorScheme = colorScheme) {
                 Box(modifier = rootModifier) {
@@ -1222,6 +1237,9 @@ fun SpatialAppScope.mountNshSpatialApp(
                         session = runtime.session,
                         rootNodeId = NodeTree.ROOT_ID,
                         isFrostedGlassWindow = true,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = resolveMainWindowSurfaceAlpha(runtime.isMainWindowSuppressed)
+                        },
                     )
 
                     if (runtime.toolbarItems.isNotEmpty() &&

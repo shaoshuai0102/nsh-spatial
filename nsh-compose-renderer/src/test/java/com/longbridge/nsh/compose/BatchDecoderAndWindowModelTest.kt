@@ -16,15 +16,22 @@ import com.longbridge.nsh.compose.protocol.NodeKinds
 import com.longbridge.nsh.compose.protocol.NshProtocolVersion
 import com.longbridge.nsh.compose.render.AncestorScrollAxes
 import com.longbridge.nsh.compose.render.ChildOutsetDp
+import com.longbridge.nsh.compose.render.FROSTED_TEXT_ETCHED_SHADOW_COLOR_ARGB
+import com.longbridge.nsh.compose.render.FROSTED_TEXT_ETCHED_SHADOW_DY_DP
+import com.longbridge.nsh.compose.render.FROSTED_TEXT_ETCHED_SHADOW_RADIUS_DP
 import com.longbridge.nsh.compose.render.NodeInteractionRouting
+import com.longbridge.nsh.compose.render.TextColorSpanRun
 import com.longbridge.nsh.compose.render.TouchDragAxis
 import com.longbridge.nsh.compose.render.TouchOwnershipRegistry
 import com.longbridge.nsh.compose.render.applyFocusBlurCommand
 import com.longbridge.nsh.compose.render.computeUnclippedChildOutsetDp
 import com.longbridge.nsh.compose.render.nextPassivePressedState
+import com.longbridge.nsh.compose.render.planFrostedSpannedText
 import com.longbridge.nsh.compose.render.resolveAncestorScrollAxes
+import com.longbridge.nsh.compose.render.resolveEffectiveFrostedGlassContext
 import com.longbridge.nsh.compose.render.resolveFrostedGlassBackground
 import com.longbridge.nsh.compose.render.resolveFrostedGlassTextPaintStyle
+import com.longbridge.nsh.compose.render.resolveFrostedInputPaintStyle
 import com.longbridge.nsh.compose.render.resolveLockedTouchAxis
 import com.longbridge.nsh.compose.render.resolveNodeInteractionRouting
 import com.longbridge.nsh.compose.render.resolveTextSemanticsContent
@@ -491,19 +498,32 @@ class BatchDecoderAndWindowModelTest {
 
     @Test
     fun `frosted glass text paint lifts legacy neutral grays, preserves dark ink and chromatic text, and applies etched shadow only on light glyphs`() {
-        // Darker legacy neutral grays lift to 0xDCFFFFFF + etched shadow
-        for (darkGray in intArrayOf(0xFF747983.toInt(), 0xFF78818E.toInt())) {
+        assertEquals(2.8f, FROSTED_TEXT_ETCHED_SHADOW_RADIUS_DP, 0.001f)
+        assertEquals(0.9f, FROSTED_TEXT_ETCHED_SHADOW_DY_DP, 0.001f)
+        assertEquals(0x6A1E1813, FROSTED_TEXT_ETCHED_SHADOW_COLOR_ARGB)
+
+        // Darker legacy neutral grays (avg < 0x98) lift to 0xECFFFFFF + etched shadow
+        for (darkGray in intArrayOf(0xFF5E6470.toInt(), 0xFF747983.toInt(), 0xFF78818E.toInt())) {
             val style = resolveFrostedGlassTextPaintStyle(darkGray)
-            assertEquals(0xDCFFFFFF.toInt(), style.colorArgb)
+            assertEquals(0xECFFFFFF.toInt(), style.colorArgb)
             assertTrue(style.applyEtchedShadow)
         }
 
-        // Lighter legacy silver grays lift to 0xF0FFFFFF + etched shadow
-        for (silverGray in intArrayOf(0xFF8E97A4.toInt(), 0xFFB7B7B7.toInt(), 0xFFB8C0CC.toInt())) {
+        // Lighter legacy silver grays (avg >= 0x98) lift to 0xF8FFFFFF + etched shadow
+        for (silverGray in intArrayOf(0xFF8E97A4.toInt(), 0xFFA2A5AD.toInt(), 0xFFB6B6B6.toInt(), 0xFFC8CDD6.toInt())) {
             val style = resolveFrostedGlassTextPaintStyle(silverGray)
-            assertEquals(0xF0FFFFFF.toInt(), style.colorArgb)
+            assertEquals(0xF8FFFFFF.toInt(), style.colorArgb)
             assertTrue(style.applyEtchedShadow)
         }
+
+        // Translucent neutral grays with alpha >= 0x90 hold an 0xE0 pearl floor; lower alpha scales smoothly
+        val semiGray = resolveFrostedGlassTextPaintStyle(0x99747983.toInt())
+        assertEquals(0xE0FFFFFF.toInt(), semiGray.colorArgb)
+        assertTrue(semiGray.applyEtchedShadow)
+
+        val softerGray = resolveFrostedGlassTextPaintStyle(0x78747983)
+        assertEquals(0x6FFFFFFF, softerGray.colorArgb)
+        assertTrue(softerGray.applyEtchedShadow)
 
         // Pure white & translucent white keep exact color and enable etched shadow
         val pureWhite = resolveFrostedGlassTextPaintStyle(0xFFFFFFFF.toInt())
@@ -538,6 +558,90 @@ class BatchDecoderAndWindowModelTest {
         val amber = resolveFrostedGlassTextPaintStyle(0xFFE5A00D.toInt())
         assertEquals(0xFFE5A00D.toInt(), amber.colorArgb)
         assertTrue(amber.applyEtchedShadow)
+    }
+
+    @Test
+    fun `spanned ForegroundColorSpan planner lifts legacy gray runs even on black base TextPaint and preserves dark button ink`() {
+        // NSH StaticLayout commonly uses default black TextPaint while putting actual text colors in ForegroundColorSpan
+        val mixedPlan = planFrostedSpannedText(
+            textLength = 16,
+            baseColorArgb = 0xFF000000.toInt(),
+            overrideColorArgb = null,
+            existingSpans = listOf(
+                TextColorSpanRun(start = 0, end = 8, flags = 33, colorArgb = 0xFFB6B6B6.toInt()),
+                TextColorSpanRun(start = 8, end = 16, flags = 33, colorArgb = 0xFF78818E.toInt()),
+            ),
+        )
+        assertTrue(mixedPlan.hasColorChange)
+        assertTrue(mixedPlan.applyEtchedShadow)
+        assertEquals(0xF8FFFFFF.toInt(), mixedPlan.spans[0].resolvedColorArgb)
+        assertEquals(0xECFFFFFF.toInt(), mixedPlan.spans[1].resolvedColorArgb)
+
+        // Override color (e.g. uniform text color animation) lifts and unifies all spans
+        val overridePlan = planFrostedSpannedText(
+            textLength = 10,
+            baseColorArgb = 0xFF000000.toInt(),
+            overrideColorArgb = 0xFFA2A5AD.toInt(),
+            existingSpans = listOf(
+                TextColorSpanRun(start = 0, end = 10, flags = 33, colorArgb = 0xFFA2A5AD.toInt()),
+            ),
+        )
+        assertTrue(overridePlan.hasColorChange)
+        assertTrue(overridePlan.applyEtchedShadow)
+        assertEquals(0xF8FFFFFF.toInt(), overridePlan.spans[0].resolvedColorArgb)
+
+        // Pure white span needs zero layout rebuild (hasColorChange = false) yet still enables etched shadow
+        val whiteSpanPlan = planFrostedSpannedText(
+            textLength = 6,
+            baseColorArgb = 0xFF000000.toInt(),
+            overrideColorArgb = null,
+            existingSpans = listOf(
+                TextColorSpanRun(start = 0, end = 6, flags = 33, colorArgb = 0xFFFFFFFF.toInt()),
+            ),
+        )
+        assertFalse(whiteSpanPlan.hasColorChange)
+        assertTrue(whiteSpanPlan.applyEtchedShadow)
+
+        // Dark ink span covering full light button label stays untouched with zero shadow
+        val darkInkPlan = planFrostedSpannedText(
+            textLength = 4,
+            baseColorArgb = 0xFFFFFFFF.toInt(),
+            overrideColorArgb = null,
+            existingSpans = listOf(
+                TextColorSpanRun(start = 0, end = 4, flags = 33, colorArgb = 0xFF090A0D.toInt()),
+            ),
+        )
+        assertFalse(darkInkPlan.hasColorChange)
+        assertFalse(darkInkPlan.applyEtchedShadow)
+    }
+
+    @Test
+    fun `input paint style and localized nsh glass nativeId activate frosted vibrancy lift cleanly`() {
+        val frostedInput = resolveFrostedInputPaintStyle(
+            rawTextColorArgb = 0xFFB6B6B6.toInt(),
+            rawPlaceholderColorArgb = 0xFF747983.toInt(),
+            inFrostedGlassContext = true,
+        )
+        assertEquals(0xF8FFFFFF.toInt(), frostedInput.textColorArgb)
+        assertTrue(frostedInput.textApplyEtchedShadow)
+        assertEquals(0xECFFFFFF.toInt(), frostedInput.placeholderColorArgb)
+        assertTrue(frostedInput.placeholderApplyEtchedShadow)
+
+        val plainInput = resolveFrostedInputPaintStyle(
+            rawTextColorArgb = 0xFFB6B6B6.toInt(),
+            rawPlaceholderColorArgb = 0xFF747983.toInt(),
+            inFrostedGlassContext = false,
+        )
+        assertEquals(0xFFB6B6B6.toInt(), plainInput.textColorArgb)
+        assertFalse(plainInput.textApplyEtchedShadow)
+        assertEquals(0xFF747983.toInt(), plainInput.placeholderColorArgb)
+        assertFalse(plainInput.placeholderApplyEtchedShadow)
+
+        assertTrue(resolveEffectiveFrostedGlassContext(parentInFrostedGlassContext = false, nativeId = "nsh:glass:regular"))
+        assertTrue(resolveEffectiveFrostedGlassContext(parentInFrostedGlassContext = false, nativeId = "nsh:glass:thick"))
+        assertFalse(resolveEffectiveFrostedGlassContext(parentInFrostedGlassContext = false, nativeId = "nsh:hover:none"))
+        assertFalse(resolveEffectiveFrostedGlassContext(parentInFrostedGlassContext = false, nativeId = null))
+        assertTrue(resolveEffectiveFrostedGlassContext(parentInFrostedGlassContext = true, nativeId = null))
     }
 
     @Test

@@ -1,6 +1,6 @@
 {
   "name": "nsh-spatial",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Vendor-neutral multi-window & progressive Spatial XR primitives for NSH (Native Shell)",
   "type": "module",
   "main": "./src/index.tsx",
