@@ -1,6 +1,6 @@
 # nsh-spatial
 
-**Upstream-aligned Android multi-window kernel, vendor-neutral Jetpack Compose renderer, and PICO OS 6 Spatial XR runtime for [NSH (Native Shell)](https://github.com/longbridge/nsh) (`v0.7.0`).**
+**Upstream-aligned Android multi-window kernel, vendor-neutral Jetpack Compose renderer, and PICO OS 6 Spatial XR runtime for [NSH (Native Shell)](https://github.com/longbridge/nsh) (`v0.7.1`).**
 
 Write your app once in TSX (sharing 100% of business logic, reactive signals, layouts, and signed `.nshpkg` OTA across Web, iOS, Android Phone/Tablet, Android TV, and Spatial XR), and unlock native **multi-window Android / XR workspaces** and **100% Jetpack Compose Spatial UI** on **PICO OS 6.3+**—with frosted-glass `WindowContainer`s, out-of-process eye-gaze hover (`spatialHoverEffect`), explicit 3D Z-axis elevation, floating `Augment` navigation docks, companion HUD containers, and Full Space `Stage` (2D/3D Curved IMAX Cinema, 180°/360° VR Dome, or custom `@Composable` Stage scenes).
 
@@ -22,9 +22,9 @@ Mechanical boundary invariants are enforced on every build by `WindowArchitectur
 
 | Layer / Module | Artifact | Description |
 |---|---|---|
-| `:nsh-window-android` | `nsh-window-android-0.7.0.aar` | **Pure Android multi-window kernel** (`com.longbridge.nsh.window`): `WindowRole`, `WindowPlacementPolicy`, `WindowSpec`, `WindowDescriptor`, `WindowRegistry`, `PlatformWindowDriver`, `MultiWindowStageTracker`, `AndroidMultiWindowLifecycle`. Zero Compose & zero PICO dependencies. |
-| `:nsh-compose-renderer` | `nsh-compose-renderer-embed-0.7.0.aar` | **Vendor-neutral Jetpack Compose renderer** (`com.longbridge.nsh.compose`): `BatchDecoder`, `NodeTree`, `ComposeNodeRenderer`, `SpatialDecorator` SPI, and `AppWindowHost` reactive bridge. Zero `com.pico.*` imports. |
-| `:nsh-spatial-pico` | `nsh-spatial-pico-0.7.0.aar` | **PICO Spatial SDK `6.3.4` adapter** (`io.nsh.spatial.pico`): `PicoSpatialRuntime`, `mountNshSpatialApp` (with custom `stageContent` & `extraContainers`), `PicoStageVideoController`, `PicoSpatialDecorator`, `PicoSdkContainerCompat`. |
+| `:nsh-window-android` | `nsh-window-android-0.7.1.aar` | **Pure Android multi-window kernel** (`com.longbridge.nsh.window`): `WindowRole`, `WindowPlacementPolicy`, `WindowSpec`, `WindowDescriptor`, `WindowRegistry`, `PlatformWindowDriver`, `MultiWindowStageTracker`, `AndroidMultiWindowLifecycle`. Zero Compose & zero PICO dependencies. |
+| `:nsh-compose-renderer` | `nsh-compose-renderer-embed-0.7.1.aar` | **Vendor-neutral Jetpack Compose renderer** (`com.longbridge.nsh.compose`): `BatchDecoder`, `NodeTree`, `ComposeNodeRenderer`, `SpatialDecorator` SPI, and `AppWindowHost` reactive bridge. Zero `com.pico.*` imports. |
+| `:nsh-spatial-pico` | `nsh-spatial-pico-0.7.1.aar` | **PICO Spatial SDK `6.3.4` adapter** (`io.nsh.spatial.pico`): `PicoSpatialRuntime`, `mountNshSpatialApp` (with custom `stageContent` & `extraContainers`), `PicoStageVideoController`, `PicoSpatialDecorator`, `PicoSdkContainerCompat`. |
 | `packages/nsh-spatial` | `nsh-spatial@0.7.0` | **TypeScript/TSX progressive SDK**: `src/window.tsx` (`<AppWindow>`, `appWindow.*`), `src/spatial.ts` (`openSpatialStage`, `setSpatialToolbar`), `src/index.tsx` (`<SpatialWindow>` alias). |
 | `sample-app` | `sample-app-debug.apk` | Runnable PICO OS 6.3.4 Spatial Demo APK showcasing frosted glass, 3D Z-axis hover cards, multi-window inspector panels, top `Augment` navigation dock, and Full Space VR stage. |
 

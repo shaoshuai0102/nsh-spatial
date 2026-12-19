@@ -23,7 +23,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -84,7 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -837,7 +836,7 @@ fun ComposeNodeSubtree(
     var mod: Modifier = if (isWindowRoot) {
         Modifier.fillMaxSize()
     } else {
-        Modifier.size(
+        Modifier.taffyFrameSize(
             width = (frame.widthDp.coerceAtLeast(0f) + childOutset.leftDp + childOutset.rightDp).dp,
             height = (frame.heightDp.coerceAtLeast(0f) + childOutset.topDp + childOutset.bottomDp).dp,
         )
@@ -1303,8 +1302,7 @@ fun ComposeNodeSubtree(
             windowWidthDp = windowWidthDp,
             windowHeightDp = windowHeightDp,
             pointerEventsBlocked = childrenBlockPointer,
-            contentOffsetXDp = childOutset.leftDp,
-            contentOffsetYDp = childOutset.topDp,
+            outset = childOutset,
             glassRootTinted = nextGlassRootTinted,
             inFrostedGlassContext = effectiveFrostedContext,
         )
@@ -1324,23 +1322,14 @@ private fun RenderBoxChildren(
     windowWidthDp: Float = 0f,
     windowHeightDp: Float = 0f,
     pointerEventsBlocked: Boolean = false,
-    contentOffsetXDp: Float = 0f,
-    contentOffsetYDp: Float = 0f,
+    outset: ChildOutsetDp = ChildOutsetDp.Zero,
+    scrollContentSize: DpSize? = null,
     glassRootTinted: Boolean = false,
     inFrostedGlassContext: Boolean = false,
 ) {
-    val childIds = node.children.toList()
-    if (childIds.isEmpty()) {
-        Box(modifier = modifier)
-        return
-    }
-    val visibleChildren = childIds.mapNotNull { id ->
+    val visibleChildren = node.children.toList().mapNotNull { id ->
         val child = session.tree.observableNodes[id]
         if (child != null && child.style?.hidden != true) child else null
-    }
-    if (visibleChildren.isEmpty()) {
-        Box(modifier = modifier)
-        return
     }
     val childOutsets = visibleChildren.map { child ->
         computeUnclippedChildOutsetDp(session.tree.observableNodes, child)
@@ -1375,17 +1364,24 @@ private fun RenderBoxChildren(
             val co = childOutsets[index]
             val cw = ((cf.widthDp.coerceAtLeast(0f) + co.leftDp + co.rightDp).dp.toPx()).roundToInt()
             val ch = ((cf.heightDp.coerceAtLeast(0f) + co.topDp + co.bottomDp).dp.toPx()).roundToInt()
-            placeables.add(measurables[index].measure(Constraints.fixed(cw, ch)))
+            placeables.add(measurables[index].measure(taffyFrameConstraints(cw, ch)))
         }
-        val selfW = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
-        val selfH = if (constraints.hasBoundedHeight) constraints.maxHeight else 0
+        // Report the full scroll extent as a measured size, without packing it
+        // into fixed constraints. Oversized child boxes also report their Taffy
+        // extent when measured with an unbounded axis.
+        val selfW = scrollContentSize?.width?.roundToPx()
+            ?: if (constraints.hasBoundedWidth) constraints.maxWidth
+            else (node.frame.widthDp.coerceAtLeast(0f) + outset.leftDp + outset.rightDp).dp.roundToPx()
+        val selfH = scrollContentSize?.height?.roundToPx()
+            ?: if (constraints.hasBoundedHeight) constraints.maxHeight
+            else (node.frame.heightDp.coerceAtLeast(0f) + outset.topDp + outset.bottomDp).dp.roundToPx()
         layout(selfW, selfH) {
             for (index in 0 until count) {
                 val cf = visibleChildren[index].frame
                 val co = childOutsets[index]
                 placeables[index].place(
-                    x = ((cf.xDp - co.leftDp + contentOffsetXDp).dp.toPx()).roundToInt(),
-                    y = ((cf.yDp - co.topDp + contentOffsetYDp).dp.toPx()).roundToInt(),
+                    x = ((cf.xDp - co.leftDp + outset.leftDp).dp.toPx()).roundToInt(),
+                    y = ((cf.yDp - co.topDp + outset.topDp).dp.toPx()).roundToInt(),
                 )
             }
         }
@@ -1725,7 +1721,8 @@ private fun RenderScrollNode(
         RenderBoxChildren(
             session = session,
             node = node,
-            modifier = Modifier.requiredSize(contentW.dp, contentH.dp),
+            modifier = Modifier,
+            scrollContentSize = DpSize(contentW.dp, contentH.dp),
             pointerEventsBlocked = pointerEventsBlocked,
             inFrostedGlassContext = inFrostedGlassContext,
         )
