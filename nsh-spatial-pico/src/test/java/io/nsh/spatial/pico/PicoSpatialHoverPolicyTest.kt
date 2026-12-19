@@ -186,24 +186,16 @@ class PicoSpatialHoverPolicyTest {
     }
 
     @Test
-    fun `top spatial dock uses skybox-calibrated warm champagne frosted glass tokens with automatic hardware highlight`() {
-        assertEquals(Material.Regular, PicoSpatialDockGlassTokens.TrackMaterial)
+    fun `top spatial dock uses pure high-transmittance neutral frosted glass tokens with automatic hardware highlight`() {
+        assertEquals(Material.Thin, PicoSpatialDockGlassTokens.TrackMaterial)
         assertEquals(MaterialHighlight.Automatic, PicoSpatialDockGlassTokens.TrackMaterialHighlight)
-        assertEquals(Color(0x54787066), PicoSpatialDockGlassTokens.TrackWarmSubstrateTop)
-        assertEquals(Color(0x685C544B), PicoSpatialDockGlassTokens.TrackWarmSubstrateBottom)
-        assertEquals(Color(0x18FFFFFF), PicoSpatialDockGlassTokens.TrackTintTop)
-        assertEquals(Color(0x00FFFFFF), PicoSpatialDockGlassTokens.TrackTintBottom)
-        assertEquals(Color(0x82FFFFFF), PicoSpatialDockGlassTokens.TrackBorderTop)
-        assertEquals(Color(0x38FFFFFF), PicoSpatialDockGlassTokens.TrackBorderBottom)
-        assertEquals(Color(0x52FFFFFF), PicoSpatialDockGlassTokens.SelectedPillTop)
-        assertEquals(Color(0x34FFFFFF), PicoSpatialDockGlassTokens.SelectedPillBottom)
-        assertEquals(Color(0x78FFFFFF), PicoSpatialDockGlassTokens.SelectedPillBorder)
+        assertEquals(Color(0x42090A0D), PicoSpatialDockGlassTokens.TrackNeutralSubstrate)
+        assertEquals(Color(0x22FFFFFF), PicoSpatialDockGlassTokens.TrackBorder)
+        assertEquals(Color(0x3DFFFFFF), PicoSpatialDockGlassTokens.SelectedPillBg)
         assertEquals(Color.White, PicoSpatialDockGlassTokens.SelectedFg)
-        assertEquals(Color(0xEBFFFFFF), PicoSpatialDockGlassTokens.IdleFg)
+        assertEquals(Color(0xC4FFFFFF), PicoSpatialDockGlassTokens.IdleFg)
         assertEquals(Color.White, PicoSpatialDockGlassTokens.BadgeFg)
         assertEquals(Color.White, PicoSpatialDockGlassTokens.DotBadgeColor)
-        assertEquals(Color(0x661C1712), PicoSpatialDockGlassTokens.IconEtchedShadow)
-        assertEquals(Color(0x741E1813), PicoSpatialDockGlassTokens.TextEtchedShadow)
     }
 
     @Test

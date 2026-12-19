@@ -70,8 +70,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
@@ -346,20 +348,6 @@ internal const val FROSTED_TEXT_ETCHED_SHADOW_RADIUS_DP = 2.8f
 internal const val FROSTED_TEXT_ETCHED_SHADOW_DY_DP = 0.9f
 internal const val FROSTED_TEXT_ETCHED_SHADOW_COLOR_ARGB = 0x6A1E1813
 
-/**
- * Applies visionOS-style vibrancy lift and etched optical micro-shadow decisions for text rendered
- * on luminous frosted white-glass surfaces:
- * - Dark-theme legacy neutral mid-grays & silver grays (`alpha >= 0x70`, all RGB in `0x48..0xD8`,
- *   chroma `<= 34`, covering `#5E6470`, `#747983`, `#78818E`, `#8E97A4`, `#A2A5AD`, `#B6B6B6`,
- *   `#C8CDD6`) lift cleanly to high-contrast pearl whites (`0xECFFFFFF` for darker grays `avg < 0x98`,
- *   `0xF8FFFFFF` for lighter silver grays `avg >= 0x98`, scaled by source alpha with an `0xE0` floor
- *   whenever source `alpha >= 0x90`) so secondary metadata never vanishes on frosted white glass.
- * - Dark ink (e.g. `#090A0D` / `#000000` on light buttons, `max <= 0x38`) and saturated semantic
- *   colors (red/green/amber/blue) keep their exact original color untouched.
- * - Light/white text (Rec.709 relative luminance `> 0.55f` and `alpha >= 0x60`) receives a delicate
- *   2.8dp warm-umber etched micro-shadow so glyphs stay razor-sharp even in front of bright walls;
- *   dark ink (`luminance <= 0.55f`) receives no shadow.
- */
 internal fun resolveFrostedGlassTextPaintStyle(argb: Int): FrostedGlassTextPaintStyle {
     val alpha = (argb ushr 24) and 0xFF
     val r = (argb ushr 16) and 0xFF
@@ -368,33 +356,21 @@ internal fun resolveFrostedGlassTextPaintStyle(argb: Int): FrostedGlassTextPaint
     val maxChannel = maxOf(r, g, b)
     val minChannel = minOf(r, g, b)
     val chroma = maxChannel - minChannel
+    val average = (r + g + b) / 3
 
-    val resolvedArgb = if (
-        alpha >= 0x70 &&
-        r in 0x48..0xD8 &&
-        g in 0x48..0xD8 &&
-        b in 0x48..0xD8 &&
-        chroma <= 34
-    ) {
-        val avg = (r + g + b) / 3
-        val liftedAlpha = if (avg < 0x98) 0xEC else 0xF8
-        val scaledAlpha = ((liftedAlpha * alpha + 127) / 255).coerceIn(0, 255)
-        val finalAlpha = if (alpha >= 0x90) maxOf(scaledAlpha, 0xE0) else scaledAlpha
-        (finalAlpha shl 24) or 0x00FFFFFF
-    } else {
-        argb
+    if (alpha < 0x70 || chroma > 34 || maxChannel <= 0x5A || average < 0x48) {
+        return FrostedGlassTextPaintStyle(colorArgb = argb, applyEtchedShadow = false)
+    }
+    val targetAlpha = when {
+        chroma == 0 && minChannel >= 0xF8 -> 0xFF
+        minChannel >= 0xDC -> 0xE0
+        average >= 0x94 -> 0xAD
+        else -> 0x8C
     }
 
-    val outAlpha = (resolvedArgb ushr 24) and 0xFF
-    val outR = (resolvedArgb ushr 16) and 0xFF
-    val outG = (resolvedArgb ushr 8) and 0xFF
-    val outB = resolvedArgb and 0xFF
-    val luminance = (0.2126f * outR + 0.7152f * outG + 0.0722f * outB) / 255f
-    val applyShadow = outAlpha >= 0x60 && luminance > 0.55f
-
     return FrostedGlassTextPaintStyle(
-        colorArgb = resolvedArgb,
-        applyEtchedShadow = applyShadow,
+        colorArgb = (minOf(alpha, targetAlpha) shl 24) or 0x00FFFFFF,
+        applyEtchedShadow = false,
     )
 }
 
@@ -649,6 +625,11 @@ internal fun resolveTextSemanticsContent(
     if (pointerEventsBlocked) return null
     if (!explicitAccessibilityLabel.isNullOrEmpty()) return null
     return rawText?.takeIf { it.isNotEmpty() }
+}
+
+internal fun SemanticsPropertyReceiver.applyNodeAccessibilitySemantics(node: NodeState) {
+    node.accessibilityLabel?.takeIf { it.isNotEmpty() }?.let { contentDescription = it }
+    if (node.accessibilityDisabled) disabled()
 }
 
 /**
@@ -958,9 +939,8 @@ fun ComposeNodeSubtree(
     if (peMode == PointerEventsMode.NONE) {
         mod = mod.clearAndSetSemantics { hideFromAccessibility() }
     } else if (!a11yBlocked) {
-        val a11yLabel = node.accessibilityLabelOverride ?: node.viewProps?.accessibilityLabel
-        if (!a11yLabel.isNullOrEmpty()) {
-            mod = mod.semantics { contentDescription = a11yLabel }
+        if (!node.accessibilityLabel.isNullOrEmpty() || node.accessibilityDisabled) {
+            mod = mod.semantics { applyNodeAccessibilitySemantics(node) }
         }
         node.testId?.takeIf { it.isNotEmpty() }?.let { tag ->
             mod = mod.testTag(tag)
@@ -1490,7 +1470,7 @@ private fun RenderTextNode(
     val density = LocalDensity.current.density
     val anim = node.animated
     val androidLayout = textData?.layout as? Layout
-    val explicitA11yLabel = node.accessibilityLabelOverride ?: node.viewProps?.accessibilityLabel
+    val explicitA11yLabel = node.accessibilityLabel
     val semanticText = resolveTextSemanticsContent(
         rawText = androidLayout?.text?.toString(),
         pointerEventsBlocked = selfA11yBlocked,
@@ -1633,7 +1613,7 @@ private fun RenderImageNode(
         if (bmp != null) {
             Image(
                 bitmap = bmp,
-                contentDescription = if (selfA11yBlocked) null else (node.accessibilityLabelOverride ?: node.viewProps?.accessibilityLabel),
+                contentDescription = if (selfA11yBlocked) null else node.accessibilityLabel,
                 contentScale = scale,
                 colorFilter = tintFilter,
                 modifier = Modifier.fillMaxSize(),

@@ -497,71 +497,80 @@ class BatchDecoderAndWindowModelTest {
     }
 
     @Test
-    fun `frosted glass text paint lifts legacy neutral grays, preserves dark ink and chromatic text, and applies etched shadow only on light glyphs`() {
+    fun `frosted glass text paint maps three-tier shadow-free white hierarchy and preserves dark ink and chromatic text`() {
         assertEquals(2.8f, FROSTED_TEXT_ETCHED_SHADOW_RADIUS_DP, 0.001f)
         assertEquals(0.9f, FROSTED_TEXT_ETCHED_SHADOW_DY_DP, 0.001f)
         assertEquals(0x6A1E1813, FROSTED_TEXT_ETCHED_SHADOW_COLOR_ARGB)
 
-        // Darker legacy neutral grays (avg < 0x98) lift to 0xECFFFFFF + etched shadow
+        // Tertiary muted grays (avg in 0x48..0x93) map to 0x8CFFFFFF (55%) with zero shadow
         for (darkGray in intArrayOf(0xFF5E6470.toInt(), 0xFF747983.toInt(), 0xFF78818E.toInt())) {
             val style = resolveFrostedGlassTextPaintStyle(darkGray)
-            assertEquals(0xECFFFFFF.toInt(), style.colorArgb)
-            assertTrue(style.applyEtchedShadow)
+            assertEquals(0x8CFFFFFF.toInt(), style.colorArgb)
+            assertFalse(style.applyEtchedShadow)
         }
 
-        // Lighter legacy silver grays (avg >= 0x98) lift to 0xF8FFFFFF + etched shadow
-        for (silverGray in intArrayOf(0xFF8E97A4.toInt(), 0xFFA2A5AD.toInt(), 0xFFB6B6B6.toInt(), 0xFFC8CDD6.toInt())) {
+        for (silverGray in intArrayOf(0xFF8E97A4.toInt(), 0xFFA2A5AD.toInt(), 0xFFB6B6B6.toInt(), 0xFFB8C0CC.toInt(), 0xFFC8CDD6.toInt())) {
             val style = resolveFrostedGlassTextPaintStyle(silverGray)
-            assertEquals(0xF8FFFFFF.toInt(), style.colorArgb)
-            assertTrue(style.applyEtchedShadow)
+            assertEquals(0xADFFFFFF.toInt(), style.colorArgb)
+            assertFalse(style.applyEtchedShadow)
         }
 
-        // Translucent neutral grays with alpha >= 0x90 hold an 0xE0 pearl floor; lower alpha scales smoothly
         val semiGray = resolveFrostedGlassTextPaintStyle(0x99747983.toInt())
-        assertEquals(0xE0FFFFFF.toInt(), semiGray.colorArgb)
-        assertTrue(semiGray.applyEtchedShadow)
+        assertEquals(0x8CFFFFFF.toInt(), semiGray.colorArgb)
+        assertFalse(semiGray.applyEtchedShadow)
 
         val softerGray = resolveFrostedGlassTextPaintStyle(0x78747983)
-        assertEquals(0x6FFFFFFF, softerGray.colorArgb)
-        assertTrue(softerGray.applyEtchedShadow)
+        assertEquals(0x78FFFFFF, softerGray.colorArgb)
+        assertFalse(softerGray.applyEtchedShadow)
 
-        // Pure white & translucent white keep exact color and enable etched shadow
-        val pureWhite = resolveFrostedGlassTextPaintStyle(0xFFFFFFFF.toInt())
-        assertEquals(0xFFFFFFFF.toInt(), pureWhite.colorArgb)
-        assertTrue(pureWhite.applyEtchedShadow)
+        for (primary in intArrayOf(0xFFFFFFFF.toInt(), 0xFFF8F8F8.toInt())) {
+            val style = resolveFrostedGlassTextPaintStyle(primary)
+            assertEquals(0xFFFFFFFF.toInt(), style.colorArgb)
+            assertFalse(style.applyEtchedShadow)
+        }
+
+        for (secondary in intArrayOf(0xFFF4F4F4.toInt(), 0xFFEEF2FA.toInt())) {
+            val style = resolveFrostedGlassTextPaintStyle(secondary)
+            assertEquals(0xE0FFFFFF.toInt(), style.colorArgb)
+            assertFalse(style.applyEtchedShadow)
+        }
+
+        val translucentSecondary = resolveFrostedGlassTextPaintStyle(0xB3F4F4F4.toInt())
+        assertEquals(0xB3FFFFFF.toInt(), translucentSecondary.colorArgb)
+        assertFalse(translucentSecondary.applyEtchedShadow)
+
+        val translucentMetadata = resolveFrostedGlassTextPaintStyle(0x90B8C0CC.toInt())
+        assertEquals(0x90FFFFFF.toInt(), translucentMetadata.colorArgb)
+        assertFalse(translucentMetadata.applyEtchedShadow)
 
         val softWhite = resolveFrostedGlassTextPaintStyle(0xEBFFFFFF.toInt())
         assertEquals(0xEBFFFFFF.toInt(), softWhite.colorArgb)
-        assertTrue(softWhite.applyEtchedShadow)
+        assertFalse(softWhite.applyEtchedShadow)
 
-        // Very low alpha text skips etched shadow
-        val faintWhite = resolveFrostedGlassTextPaintStyle(0x40FFFFFF)
-        assertEquals(0x40FFFFFF, faintWhite.colorArgb)
-        assertFalse(faintWhite.applyEtchedShadow)
+        // Very low alpha text stays untouched with zero shadow
+        for (faint in intArrayOf(0x40FFFFFF, 0x6BB8C0CC)) {
+            val style = resolveFrostedGlassTextPaintStyle(faint)
+            assertEquals(faint, style.colorArgb)
+            assertFalse(style.applyEtchedShadow)
+        }
 
-        // Dark ink on light buttons stays untouched with NO shadow
-        for (ink in intArrayOf(0xFF090A0D.toInt(), 0xFF000000.toInt(), 0xFF282C34.toInt())) {
+        // Dark ink on light buttons stays untouched with zero shadow
+        for (ink in intArrayOf(0xFF090A0D.toInt(), 0xFF000000.toInt(), 0xFF282C34.toInt(), 0xFF4B505A.toInt())) {
             val style = resolveFrostedGlassTextPaintStyle(ink)
             assertEquals(ink, style.colorArgb)
             assertFalse(style.applyEtchedShadow)
         }
 
-        // Chromatic semantic colors keep exact RGB untouched
-        val red = resolveFrostedGlassTextPaintStyle(0xFFEF4444.toInt())
-        assertEquals(0xFFEF4444.toInt(), red.colorArgb)
-        assertFalse(red.applyEtchedShadow)
-
-        val green = resolveFrostedGlassTextPaintStyle(0xFF22C55E.toInt())
-        assertEquals(0xFF22C55E.toInt(), green.colorArgb)
-        assertTrue(green.applyEtchedShadow)
-
-        val amber = resolveFrostedGlassTextPaintStyle(0xFFE5A00D.toInt())
-        assertEquals(0xFFE5A00D.toInt(), amber.colorArgb)
-        assertTrue(amber.applyEtchedShadow)
+        // Chromatic semantic colors keep exact RGB untouched with zero shadow
+        for (chromatic in intArrayOf(0xFFEF4444.toInt(), 0xFF22C55E.toInt(), 0xFFE5A00D.toInt(), 0xFFE49A91.toInt(), 0xFF62B58A.toInt(), 0xFFF3C55A.toInt())) {
+            val style = resolveFrostedGlassTextPaintStyle(chromatic)
+            assertEquals(chromatic, style.colorArgb)
+            assertFalse(style.applyEtchedShadow)
+        }
     }
 
     @Test
-    fun `spanned ForegroundColorSpan planner lifts legacy gray runs even on black base TextPaint and preserves dark button ink`() {
+    fun `spanned ForegroundColorSpan planner maps three-tier shadow-free whites and preserves dark button ink`() {
         // NSH StaticLayout commonly uses default black TextPaint while putting actual text colors in ForegroundColorSpan
         val mixedPlan = planFrostedSpannedText(
             textLength = 16,
@@ -573,11 +582,11 @@ class BatchDecoderAndWindowModelTest {
             ),
         )
         assertTrue(mixedPlan.hasColorChange)
-        assertTrue(mixedPlan.applyEtchedShadow)
-        assertEquals(0xF8FFFFFF.toInt(), mixedPlan.spans[0].resolvedColorArgb)
-        assertEquals(0xECFFFFFF.toInt(), mixedPlan.spans[1].resolvedColorArgb)
+        assertFalse(mixedPlan.applyEtchedShadow)
+        assertEquals(0xADFFFFFF.toInt(), mixedPlan.spans[0].resolvedColorArgb)
+        assertEquals(0x8CFFFFFF.toInt(), mixedPlan.spans[1].resolvedColorArgb)
 
-        // Override color (e.g. uniform text color animation) lifts and unifies all spans
+        // Override color (e.g. uniform text color animation) maps and unifies all spans without shadow
         val overridePlan = planFrostedSpannedText(
             textLength = 10,
             baseColorArgb = 0xFF000000.toInt(),
@@ -587,20 +596,19 @@ class BatchDecoderAndWindowModelTest {
             ),
         )
         assertTrue(overridePlan.hasColorChange)
-        assertTrue(overridePlan.applyEtchedShadow)
-        assertEquals(0xF8FFFFFF.toInt(), overridePlan.spans[0].resolvedColorArgb)
+        assertFalse(overridePlan.applyEtchedShadow)
+        assertEquals(0xADFFFFFF.toInt(), overridePlan.spans[0].resolvedColorArgb)
 
-        // Pure white span needs zero layout rebuild (hasColorChange = false) yet still enables etched shadow
         val whiteSpanPlan = planFrostedSpannedText(
             textLength = 6,
             baseColorArgb = 0xFF000000.toInt(),
             overrideColorArgb = null,
             existingSpans = listOf(
-                TextColorSpanRun(start = 0, end = 6, flags = 33, colorArgb = 0xFFFFFFFF.toInt()),
+                TextColorSpanRun(start = 0, end = 6, flags = 33, colorArgb = 0xF5FFFFFF.toInt()),
             ),
         )
         assertFalse(whiteSpanPlan.hasColorChange)
-        assertTrue(whiteSpanPlan.applyEtchedShadow)
+        assertFalse(whiteSpanPlan.applyEtchedShadow)
 
         // Dark ink span covering full light button label stays untouched with zero shadow
         val darkInkPlan = planFrostedSpannedText(
@@ -616,16 +624,16 @@ class BatchDecoderAndWindowModelTest {
     }
 
     @Test
-    fun `input paint style and localized nsh glass nativeId activate frosted vibrancy lift cleanly`() {
+    fun `input paint style and localized nsh glass nativeId activate shadow-free three-tier white typography cleanly`() {
         val frostedInput = resolveFrostedInputPaintStyle(
             rawTextColorArgb = 0xFFB6B6B6.toInt(),
             rawPlaceholderColorArgb = 0xFF747983.toInt(),
             inFrostedGlassContext = true,
         )
-        assertEquals(0xF8FFFFFF.toInt(), frostedInput.textColorArgb)
-        assertTrue(frostedInput.textApplyEtchedShadow)
-        assertEquals(0xECFFFFFF.toInt(), frostedInput.placeholderColorArgb)
-        assertTrue(frostedInput.placeholderApplyEtchedShadow)
+        assertEquals(0xADFFFFFF.toInt(), frostedInput.textColorArgb)
+        assertFalse(frostedInput.textApplyEtchedShadow)
+        assertEquals(0x8CFFFFFF.toInt(), frostedInput.placeholderColorArgb)
+        assertFalse(frostedInput.placeholderApplyEtchedShadow)
 
         val plainInput = resolveFrostedInputPaintStyle(
             rawTextColorArgb = 0xFFB6B6B6.toInt(),

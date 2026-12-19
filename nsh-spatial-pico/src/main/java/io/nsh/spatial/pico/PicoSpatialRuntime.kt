@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -62,7 +63,11 @@ import com.pico.spatial.ui.foundation.dsl.SpatialAppScope
 import com.pico.spatial.ui.foundation.dsl.Stage
 import com.pico.spatial.ui.foundation.dsl.WindowContainer
 import com.pico.spatial.ui.foundation.dsl.WindowContainerSize
+import com.pico.spatial.ui.foundation.material.backgroundMaterial
+import com.pico.spatial.ui.platform.Material
+import com.pico.spatial.ui.platform.MaterialHighlight
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
+import com.pico.spatial.ui.platform.containers.LocalWindowContainerParamsUpdater
 import com.pico.spatial.ui.platform.containers.OpenStageResult
 import com.pico.spatial.ui.platform.containers.SpatialNavigator
 import com.pico.spatial.ui.platform.containers.StageStyle
@@ -170,6 +175,8 @@ class PicoSpatialRuntime @JvmOverloads constructor(
         attachPreferences(appContext)
     }
     val toolbarItems = mutableStateListOf<SpatialToolbarItem>()
+    internal val sideToolbar = PicoSideToolbarState()
+    internal val windowMaterials = PicoWindowMaterials()
     val activeDialogs = mutableStateListOf<DecodedCommand.Dialog>()
     var isMainWindowSuppressed: Boolean by mutableStateOf(false)
         private set
@@ -349,6 +356,8 @@ class PicoSpatialRuntime @JvmOverloads constructor(
         merged["multiWindow"] = 1
         merged["vrStage"] = 1
         merged["appWindowProtocol"] = 1
+        merged["windowMaterialProtocol"] = 1
+        merged["sideToolbarProtocol"] = 1
         return merged
     }
 
@@ -1148,22 +1157,19 @@ class PicoSpatialRuntime @JvmOverloads constructor(
         nsh.handle("spatial.window.close", closeHandler)
 
         nsh.handle("spatial.toolbar.set") { data, reply ->
-            val map = data as? Map<*, *>
-            val rawItems = map?.get("items") as? List<*>
+            val items = parseSpatialToolbarItems(data).orEmpty()
+            sideToolbar.updateTopSelection(items)
             toolbarItems.clear()
-            if (rawItems != null) {
-                for (entry in rawItems) {
-                    val item = entry as? Map<*, *> ?: continue
-                    val id = item["id"] as? String ?: continue
-                    val label = item["label"] as? String ?: id
-                    val selected = item["selected"] as? Boolean ?: false
-                    val badge = item["badge"] as? String
-                    val icon = item["icon"] as? String
-                    val dotBadge = item["dotBadge"] as? Boolean ?: false
-                    toolbarItems.add(SpatialToolbarItem(id, label, selected, badge, icon, dotBadge))
-                }
-            }
+            toolbarItems.addAll(items)
             reply.resolve(true)
+        }
+
+        nsh.handle("spatial.material.set") { data, reply ->
+            reply.resolve(windowMaterials.setFromHost(data))
+        }
+
+        nsh.handle("spatial.sideToolbar.set") { data, reply ->
+            reply.resolve(sideToolbar.setFromHost(data))
         }
 
         nsh.handle("spatial.stage.open") { data, reply ->
@@ -1210,11 +1216,27 @@ fun SpatialAppScope.mountNshSpatialApp(
     extraContainers: (SpatialAppScope.() -> Unit)? = null,
     dockAccentColor: Color = colorScheme.interaction,
 ) {
-    // 1. Primary Frosted-Glass Planar Window (`ROOT_ID = 1`) + Top-Edge Luminous White-Glass Spatial Dock
+    // 1. Primary Frosted-Glass Planar Window (`ROOT_ID = 1`) + Top-Edge Pure Clear Spatial Dock
     DefaultWindowContainer {
+        val isSuppressed = runtime.isMainWindowSuppressed
+        val windowParamsUpdater = LocalWindowContainerParamsUpdater.current
+        LaunchedEffect(windowParamsUpdater) {
+            runCatching { windowParamsUpdater.toggleMaterialBackground(false) }
+        }
+        val shade = if (isSuppressed) Modifier else Modifier.mainWindowShade()
         val rootModifier = Modifier
             .windowConstraints(minWidth = 760.dp, minHeight = 520.dp)
             .fillMaxSize()
+            .clip(mainWindowGlassShape)
+            .backgroundMaterial(
+                enable = runtime.windowMaterials.isBlurEnabled(isSuppressed),
+                style = Material.Thin,
+                highlight = MaterialHighlight.Automatic,
+            )
+            .graphicsLayer {
+                alpha = resolveMainWindowSurfaceAlpha(isSuppressed)
+            }
+            .then(shade)
         val navigator = LocalSpatialNavigator.current
         LaunchedEffect(navigator) {
             runtime.attachNavigator(navigator)
@@ -1237,14 +1259,13 @@ fun SpatialAppScope.mountNshSpatialApp(
                         session = runtime.session,
                         rootNodeId = NodeTree.ROOT_ID,
                         isFrostedGlassWindow = true,
-                        modifier = Modifier.graphicsLayer {
-                            alpha = resolveMainWindowSurfaceAlpha(runtime.isMainWindowSuppressed)
-                        },
                     )
 
-                    if (runtime.toolbarItems.isNotEmpty() &&
-                        !runtime.stageController.isStageActive &&
-                        !runtime.isMainWindowSuppressed
+                    if (showSpatialNavigation(
+                            hasTopItems = runtime.toolbarItems.isNotEmpty(),
+                            isStageActive = runtime.stageController.isStageActive,
+                            isMainWindowSuppressed = isSuppressed,
+                        )
                     ) {
                         PicoSpatialTopNavigationDock(
                             items = runtime.toolbarItems.toList(),
@@ -1254,6 +1275,20 @@ fun SpatialAppScope.mountNshSpatialApp(
                                     "spatial.toolbar.select",
                                     mapOf("id" to id),
                                 )
+                            },
+                        )
+                        val sideItems = runtime.sideToolbar.itemsFor(runtime.toolbarItems)
+                        PicoSpatialSideNavigationDock(
+                            items = sideItems,
+                            onSelect = { id ->
+                                if (!runtime.isMainWindowSuppressed && !runtime.stageController.isStageActive &&
+                                    sideItems === runtime.sideToolbar.itemsFor(runtime.toolbarItems)
+                                ) {
+                                    runtime.session.nshView.send(
+                                        "spatial.sideToolbar.select",
+                                        mapOf("id" to id),
+                                    )
+                                }
                             },
                         )
                     }
@@ -1308,7 +1343,7 @@ fun SpatialAppScope.mountNshSpatialApp(
             val heightDp = (target?.defaultHeightDp ?: WindowDefaults.SECONDARY_HEIGHT_DP).coerceIn(420f, 1400f)
             defaultSize = WindowContainerSize(width = widthDp.dp, height = heightDp.dp)
             resizeType = ContainerResizeType.ContentMinSize
-            enableMaterialBackground = target?.frostedGlass ?: true
+            enableMaterialBackground = false
             defaultCaptionBarType = CaptionBarType.Default
             placement = {
                 resolvePicoContainerPlacement(
@@ -1344,7 +1379,7 @@ fun SpatialAppScope.mountNshSpatialApp(
             val heightDp = (target?.defaultHeightDp ?: WindowDefaults.MEDIA_HEIGHT_DP).coerceIn(320f, 1600f)
             defaultSize = WindowContainerSize(width = widthDp.dp, height = heightDp.dp)
             resizeType = ContainerResizeType.ContentMinSize
-            enableMaterialBackground = target?.frostedGlass ?: false
+            enableMaterialBackground = false
             defaultCaptionBarType = CaptionBarType.Default
             placement = {
                 resolvePicoContainerPlacement(
@@ -1454,7 +1489,12 @@ private fun WindowContainerConstraintsScope.SecondarySpatialWindowContent(
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val navigator = LocalSpatialNavigator.current
+    val windowParamsUpdater = LocalWindowContainerParamsUpdater.current
     val effectiveKey = windowKey ?: if (defaultFrostedGlass) "secondary" else "media"
+
+    LaunchedEffect(windowParamsUpdater) {
+        runCatching { windowParamsUpdater.toggleMaterialBackground(false) }
+    }
 
     DisposableEffect(effectiveKey, navigator) {
         runtime.attachSecondaryNavigator(effectiveKey, navigator)
@@ -1496,11 +1536,22 @@ private fun WindowContainerConstraintsScope.SecondarySpatialWindowContent(
         }
         CompositionLocalProvider(LocalSpatialDecorator provides PicoSpatialDecorator) {
             PicoTheme(colorScheme = colorScheme) {
-                Box(modifier = rootModifier) {
+                val surface = runtime.windowMaterials.surfaceFor(descriptor)
+                val windowBoxModifier = when (surface) {
+                    PicoWindowSurface.FROSTED, PicoWindowSurface.TRANSLUCENT -> rootModifier
+                        .clip(mainWindowGlassShape)
+                        .backgroundMaterial(
+                            enable = surface == PicoWindowSurface.FROSTED,
+                            style = Material.Thin,
+                            highlight = MaterialHighlight.Automatic,
+                        )
+                    PicoWindowSurface.TRANSPARENT -> rootModifier
+                }
+                Box(modifier = windowBoxModifier) {
                     NshWindowRootSurface(
                         session = runtime.session,
                         rootNodeId = descriptor.rootNodeId,
-                        isFrostedGlassWindow = descriptor.frostedGlass,
+                        isFrostedGlassWindow = surface.hasGlassContext,
                     )
                 }
             }

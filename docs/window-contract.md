@@ -1,12 +1,12 @@
-# Multi-Window Architecture & Upstream Contract (`v0.6.0`)
+# Multi-Window Architecture & Upstream Contract
 
 ## 1. Design Goal: 4 Orthogonal Layers Ready for `longbridge/nsh` Upstream Convergence
 
-`nsh-spatial v0.6.0` decouples Android multi-window management, Jetpack Compose rendering, vendor-specific Spatial XR runtime adapters, and TypeScript progressive primitives into four strictly orthogonal layers:
+`nsh-spatial` decouples Android multi-window management, Jetpack Compose rendering, vendor-specific Spatial XR runtime adapters, and TypeScript progressive primitives into four strictly orthogonal layers:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ Layer 4 · packages/nsh-spatial (TypeScript / TSX, v0.6.0)               │
+│ Layer 4 · packages/nsh-spatial (TypeScript / TSX)                       │
 │   ├── src/window.tsx  — Vendor-neutral <AppWindow>, appWindow.* IPC     │
 │   ├── src/spatial.ts  — Progressive Spatial XR / Stage primitives       │
 │   └── src/index.tsx   — Unified entry + <SpatialWindow> compat alias    │
@@ -69,6 +69,8 @@ Multi-window hosts publish:
 | `spatial` | `1` | Optional: host provides 3D spatial decorators (`nsh:z:<dp>`, `nsh:glass:<style>`) |
 | `picoSpatial` | `1` | Optional: host runs on PICO Spatial SDK |
 | `vrStage` | `1` | Optional: host supports Full Space `Stage` (`spatial.stage.*`) |
+| `windowMaterialProtocol` | `1` | PICO runtime supports live planar window material changes (`v0.7.0+`) |
+| `sideToolbarProtocol` | `1` | PICO runtime supports a native side toolbar (`v0.7.0+`) |
 
 ### 3.2 Root Promotion Tags (Dual-Prefix Compatibility)
 
@@ -90,6 +92,12 @@ Multi-window hosts publish:
   - `appWindow.closed` & `spatial.window.closed`: `{ id, windowId }` (emitted when a secondary/media window `Activity` is permanently destroyed outside configuration changes)
   - `appWindow.back` & `spatial.window.back`: `{ id, windowId }` (emitted and consumed when Back is pressed while a secondary/media window holds focus)
   - `appWindow.input` & `spatial.window.input`: `{ id, windowId, action }` (dispatched via `emitWindowInput(windowId, action)` when `isActiveWindowCapturingDirectionalInput()` is true)
+
+### 3.4 PICO Material and Side Toolbar
+
+- With `windowMaterialProtocol === 1`, call `spatial.material.set` with `{ mode: 'frosted' | 'translucent' }`. The runtime starts in `frosted` mode. A valid request returns `true` and updates native backdrop blur for the main window and managed secondary windows configured with `frostedGlass`. An invalid mode returns `false`. Main window shading and glass-aware text stay active in both modes. Media surfaces, navigation docks, and local glass decorations follow their own surface policies.
+- With `sideToolbarProtocol === 1`, call `spatial.sideToolbar.set` with `{ ownerId?, items: [{ id, label?, icon?, selected? }] }`. Use the selected top-level toolbar item ID for `ownerId`. An empty `items` array clears the publication for that owner. Omitting `ownerId` also supports the items-only call. Icons include `video`, `image`, `person`, `grid`, and `layers`.
+- Selections emit `spatial.sideToolbar.select` with `{ id }`. The side toolbar is hidden without a top toolbar, while the main window is suppressed, or while Stage is active.
 
 ---
 

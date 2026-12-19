@@ -255,6 +255,7 @@ class NodeTree(
     override fun onViewProps(props: DecodedViewProps) {
         val node = nodes[props.id] ?: return
         node.viewProps = props
+        node.accessibilityLabel = props.accessibilityLabel
         if (node.kind == NodeKinds.MODAL) {
             windowHost.onModalPropsUpdated(props.id, props.nativeId ?: props.testId)
         } else {
@@ -279,8 +280,7 @@ class NodeTree(
     }
 
     override fun onAccessibilityLabel(id: Int, label: String?) {
-        val node = nodes[id] ?: return
-        node.accessibilityLabelOverride = label
+        nodes[id]?.accessibilityLabel = label
     }
 
     override fun onScreenConfig(config: DecodedScreenConfig) {

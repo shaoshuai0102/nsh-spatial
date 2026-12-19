@@ -93,7 +93,10 @@ class NodeState(
     var text by mutableStateOf<DecodedText?>(null)
     var image by mutableStateOf<DecodedImage?>(null)
     var viewProps by mutableStateOf<DecodedViewProps?>(null)
-    var accessibilityLabelOverride by mutableStateOf<String?>(null)
+    var accessibilityLabel by mutableStateOf<String?>(null)
+
+    val accessibilityDisabled: Boolean
+        get() = ((viewProps?.accessibilityState ?: 0) and 1) != 0
 
     var eventsLow by mutableLongStateOf(0L)
     var eventsHigh by mutableLongStateOf(0L)
