@@ -1,5 +1,6 @@
 import java.io.FileOutputStream
 import java.net.URI
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -11,35 +12,45 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val nshVersion = "0.9.0"
+val nshVersion = libs.versions.nsh.get()
 val nshEmbedUrl = "https://github.com/longbridge/nsh/releases/download/v$nshVersion/nsh-embed-android.zip"
-val nshEmbedSha256 = "aee36e3f63a01d04aee601e3437a744e6c2cc01aa27a85eaaf7c224f50f1e818"
+val nshEmbedSha256 = "0ca6a19943dd2a2bbde5deb31962554875a0c6e41e157e8a350dc4931d68b888"
 
 val nshCacheDir = rootProject.layout.projectDirectory.dir(".cache").asFile
-val nshEmbedZip = File(nshCacheDir, "nsh-embed-android.zip")
+val nshEmbedZip = File(nshCacheDir, "nsh-embed-android-$nshVersion.zip")
 val nshRuntimeJar = project.layout.projectDirectory.file("libs/nsh-runtime-core.jar").asFile
 val nshJniDir = project.layout.projectDirectory.dir("src/main/jniLibs").asFile
 
-val customNshAarPath = providers.gradleProperty("nshAarPath").orNull?.takeIf { it.isNotBlank() }
+val customNshAar = providers.gradleProperty("nshAarPath").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.let { rootProject.file(it) }
 
 val prepareNshRuntime by tasks.registering {
     description = "Prepares official longbridge/nsh Android runtime (libnsh.so + JNI helpers)"
+    inputs.property("runtimeVersion", nshVersion)
+    inputs.property("runtimeSha256", nshEmbedSha256)
+    inputs.files(listOfNotNull(customNshAar))
     outputs.file(nshRuntimeJar)
     outputs.dir(nshJniDir)
     doLast {
         val extractedAar: File
-        if (customNshAarPath != null) {
-            val provided = File(customNshAarPath)
-            if (!provided.isFile) {
-                throw GradleException("Provided nshAarPath does not exist: $provided")
+        if (customNshAar != null) {
+            if (!customNshAar.isFile) {
+                throw GradleException("Provided nshAarPath does not exist: $customNshAar")
             }
-            extractedAar = provided
+            extractedAar = customNshAar
         } else {
             nshCacheDir.mkdirs()
             if (!nshEmbedZip.exists()) {
                 logger.lifecycle("Downloading $nshEmbedUrl ...")
-                URI(nshEmbedUrl).toURL().openStream().use { input ->
-                    FileOutputStream(nshEmbedZip).use { output -> input.copyTo(output) }
+                val download = File(nshCacheDir, "${nshEmbedZip.name}.part")
+                try {
+                    URI(nshEmbedUrl).toURL().openStream().use { input ->
+                        download.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    Files.move(download.toPath(), nshEmbedZip.toPath())
+                } finally {
+                    download.delete()
                 }
             }
             val actualSha = MessageDigest.getInstance("SHA-256").let { md ->
@@ -71,15 +82,14 @@ val prepareNshRuntime by tasks.registering {
 
         val wantedAbis = setOf("arm64-v8a", "x86_64")
         nshRuntimeJar.parentFile.mkdirs()
+        nshJniDir.deleteRecursively()
         ZipFile(extractedAar).use { aar ->
             for (abi in wantedAbis) {
                 val soEntry = aar.getEntry("jni/$abi/libnsh.so") ?: continue
                 val dest = File(nshJniDir, "$abi/libnsh.so")
                 dest.parentFile.mkdirs()
-                if (!dest.exists() || dest.length() != soEntry.size) {
-                    aar.getInputStream(soEntry).use { ins ->
-                        FileOutputStream(dest).use { out -> ins.copyTo(out) }
-                    }
+                aar.getInputStream(soEntry).use { ins ->
+                    FileOutputStream(dest).use { out -> ins.copyTo(out) }
                 }
             }
             val classesEntry = aar.getEntry("classes.jar")

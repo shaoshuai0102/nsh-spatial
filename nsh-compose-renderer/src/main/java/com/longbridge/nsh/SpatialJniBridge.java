@@ -3,8 +3,7 @@ package com.longbridge.nsh;
 import android.content.Context;
 import android.graphics.Canvas;
 import java.util.List;
-import java.util.Locale;
-import java.util.TimeZone;
+import com.longbridge.nsh.compose.protocol.NshProtocolVersion;
 
 /**
  * Package-private bridge exposing {@link Native}, {@link Json}, {@link CanvasPainter}, and
@@ -13,6 +12,14 @@ import java.util.TimeZone;
  */
 public final class SpatialJniBridge {
     private SpatialJniBridge() {}
+
+    public static NshProtocolVersion runtimeProtocolVersion() {
+        return SpatialEnvironment.defaultProtocol();
+    }
+
+    public static void checkRuntimeProtocol(NshProtocolVersion version) {
+        SpatialEnvironment.checkProtocol(version);
+    }
 
     /**
      * Wrapper around NSH's package-private {@link CanvasPainter} so Compose can render every
@@ -113,20 +120,9 @@ public final class SpatialJniBridge {
             int idiom,
             int appState
     ) {
-        long h = view.handle;
-        if (h == 0) return;
-        float[] values = new float[18];
-        values[6] = fontScale > 0f ? fontScale : 1f;
-        values[9] = density > 0f ? density : 2f;
-        values[11] = android.os.Build.VERSION.SDK_INT;
-        values[12] = idiom; // 0 phone, 1 pad, 3 TV (pad/wide desktop-like idiom fits Spatial Planar)
-        values[13] = appState; // 0 resumed, 1 paused, 2 stopped
-        values[14] = android.text.format.DateFormat.is24HourFormat(context) ? 1f : 0f;
-        values[15] = 2f; // Wi-Fi
-        Locale locale = Locale.getDefault();
-        String tag = locale.toLanguageTag();
-        String tz = TimeZone.getDefault().getID();
-        Native.environment(h, values, dark, tag, tz, tag, tag);
+        view.setEnvironmentPublisher(
+            () -> SpatialEnvironment.publish(view, context, density, fontScale, dark, idiom, appState)
+        );
     }
 
     public static void dispatchEvent(NshView view, int nodeId, int kind, float x, float y, int count) {

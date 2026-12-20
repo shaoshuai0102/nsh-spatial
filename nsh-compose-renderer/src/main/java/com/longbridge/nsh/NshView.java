@@ -10,6 +10,8 @@ import android.view.Choreographer;
 import android.view.View;
 import android.widget.FrameLayout;
 
+import com.longbridge.nsh.compose.protocol.NshProtocolVersion;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -22,7 +24,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Spatial Compose JNI peer for official {@code libnsh.so} (v0.9.0).
+ * Spatial Compose JNI peer for official {@code libnsh.so} (v0.9.0 and v0.10.1).
  *
  * <p>Preserves the exact JNI callback contract expected by {@code crates/nsh-platform-android/src/java.rs}
  * while bypassing the legacy Android View {@code Mounter.java} completely: every mount batch from
@@ -31,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class NshView extends FrameLayout {
     private static final String TAG = "NshSpatialView";
+    private static final int SHARE_TEXT_V0101 = 106; // Native.SHARE_TEXT in v0.10.1.
 
     public interface ErrorListener {
         void onError(String message);
@@ -66,7 +69,7 @@ public class NshView extends FrameLayout {
     final android.util.SparseArray<Object> navFrames = new android.util.SparseArray<>();
 
     private final Object hostLock = new Object();
-    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Handler main = Handler.createAsync(Looper.getMainLooper());
     private final Map<String, HostHandler> hostHandlers = new ConcurrentHashMap<>();
     private final Map<String, NshComponent.Factory> componentFactories = new ConcurrentHashMap<>();
     private volatile OpenUrlHandler openUrlHandler;
@@ -76,6 +79,8 @@ public class NshView extends FrameLayout {
     private volatile File assetDir;
     private volatile String assetApk;
     private volatile float density;
+    private float uiScale = 1f;
+    private Runnable environmentPublisher;
     private boolean ticking;
     private boolean jsFrameScheduled;
 
@@ -144,6 +149,29 @@ public class NshView extends FrameLayout {
 
     public float currentDensity() {
         return density;
+    }
+
+    /** Sets the host UI zoom on v0.10.1. Call on the UI thread. */
+    public void setUiScale(float scale) {
+        uiScale = Float.isFinite(scale) && scale > 0f ? Math.max(0.5f, Math.min(3f, scale)) : 1f;
+        if (environmentPublisher != null) {
+            environmentPublisher.run();
+        } else {
+            Context context = getContext();
+            android.content.res.Configuration configuration = context.getResources().getConfiguration();
+            boolean dark = (configuration.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            SpatialEnvironment.publish(this, context, density, configuration.fontScale, dark, 0, 0);
+        }
+    }
+
+    float uiScale() {
+        return uiScale;
+    }
+
+    void setEnvironmentPublisher(Runnable publisher) {
+        environmentPublisher = publisher;
+        publisher.run();
     }
 
     public void setErrorListener(ErrorListener listener) {
@@ -338,6 +366,16 @@ public class NshView extends FrameLayout {
         }
     }
 
+    /** Delivers Android shared text through NSH's v0.10.1 openText event. */
+    public void openText(String text, String subject) {
+        long h = handle;
+        if (h != 0 && text != null && !text.isEmpty()
+                && SpatialJniBridge.runtimeProtocolVersion() == NshProtocolVersion.V0_10_1) {
+            Native.eventMap(h, 1, SHARE_TEXT_V0101, new String[]{"text", "subject"},
+                new Object[]{text, subject == null ? "" : subject});
+        }
+    }
+
     public void handleUrlSchemeIntent(Intent intent) {
         if (intent != null && Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getDataString() != null) {
             openUrl(intent.getDataString());
@@ -388,6 +426,17 @@ public class NshView extends FrameLayout {
                 Native.componentSize(h, id, widthDp, heightDp);
             }
         }
+    }
+
+    void componentFocusMove(int id, boolean forward) {
+        main.post(() -> {
+            if (handle == 0) return;
+            View component = nativeView(id);
+            if (component == null) return;
+            int direction = forward ? View.FOCUS_FORWARD : View.FOCUS_BACKWARD;
+            View next = component.focusSearch(direction);
+            if (next != null && next != component) next.requestFocus(direction);
+        });
     }
 
     void forwardAnimationOutputs(float[] outputs) {
@@ -505,6 +554,10 @@ public class NshView extends FrameLayout {
 
     boolean[] shadersInSight(int[] ids) {
         return new boolean[ids != null ? ids.length : 0];
+    }
+
+    void gpuReady() {
+        main.post(this::requestFrames);
     }
 
     void appStopped() {

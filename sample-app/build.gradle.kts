@@ -7,7 +7,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val nshVersion = "0.9.0"
+val nshVersion = libs.versions.nsh.get()
 val nshCacheDir = rootProject.layout.projectDirectory.dir(".cache").asFile
 val nshExtractDir = File(nshCacheDir, "nsh-cli-$nshVersion")
 val nshCliBin = File(nshExtractDir, "nsh/bin/nsh")
@@ -18,6 +18,7 @@ val generatedBundleDir = File(generatedAssetsRoot, "nsh")
 val buildSampleNshBundle by tasks.registering {
     description = "Downloads nsh v$nshVersion CLI if needed and compiles sample-app/tsx into assets/nsh/bundle.nshc"
     inputs.dir(tsxDir)
+    inputs.property("nshVersion", nshVersion)
     outputs.dir(generatedBundleDir)
     doLast {
         if (!nshCliBin.isFile || !nshCliBin.canExecute()) {
@@ -27,7 +28,7 @@ val buildSampleNshBundle by tasks.registering {
             } else {
                 "nsh-macos-x86_64.tar.gz"
             }
-            val tarFile = File(nshCacheDir, assetName)
+            val tarFile = File(nshCacheDir, "$nshVersion-$assetName")
             nshCacheDir.mkdirs()
             if (!tarFile.exists()) {
                 val url = "https://github.com/longbridge/nsh/releases/download/v$nshVersion/$assetName"

@@ -1,14 +1,17 @@
 package io.nsh.spatial.pico
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.longbridge.nsh.compose.render.SpatialDecorator
 import com.longbridge.nsh.compose.render.sanitizeCornerRadiiDp
+import com.longbridge.nsh.compose.protocol.GlassEffect
 import com.longbridge.nsh.compose.tree.NodeState
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffectGroup
@@ -18,6 +21,9 @@ import com.pico.spatial.ui.foundation.material.backgroundMaterial
 import com.pico.spatial.ui.platform.Material
 import com.pico.spatial.ui.platform.MaterialHighlight
 import kotlin.math.min
+
+/** Dark PICO foreground palette uses white and 80%-white text over independent glass surfaces. */
+internal const val DEFAULT_NODE_GLASS_TINT_ARGB = 0xA6090A0D.toInt()
 
 internal data class SpatialHoverSpec(
     val radiiDp: FloatArray,
@@ -46,6 +52,35 @@ internal fun resolveFrostedGlassClipRadiiDp(
     val sanitized = sanitizeCornerRadiiDp(cornerRadiiDp, widthDp, heightDp) ?: return null
     val maxRadius = sanitized.maxOrNull() ?: 0f
     return if (maxRadius > 0f) sanitized else null
+}
+
+internal fun resolveNodeGlassMaterial(
+    effect: GlassEffect,
+    nativeId: String?,
+    backdropBlurDp: Float,
+    isRootOfGlassWindow: Boolean,
+): Material? {
+    if (isRootOfGlassWindow) return null
+    return when (effect) {
+        GlassEffect.REGULAR -> Material.Regular
+        GlassEffect.CLEAR -> Material.Thin
+        GlassEffect.NONE -> {
+            val legacyGlass = nativeId?.takeIf { it.startsWith("nsh:glass:") }?.removePrefix("nsh:glass:")
+            when (legacyGlass) {
+                "thin" -> Material.Thin
+                "thick" -> Material.Thick
+                "thickest" -> Material.Thickest
+                null -> when {
+                    backdropBlurDp <= 0f || !backdropBlurDp.isFinite() -> null
+                    backdropBlurDp < 10f -> Material.Thin
+                    backdropBlurDp in 20f..32f -> Material.Thick
+                    backdropBlurDp > 32f -> Material.Thickest
+                    else -> Material.Regular
+                }
+                else -> Material.Regular
+            }
+        }
+    }
 }
 
 /**
@@ -149,14 +184,13 @@ internal fun Modifier.picoRoundedHoverEffect(
  * 2. **Explicit 3D Z-axis elevation (`Modifier.offset(z = ...)`)**: ONLY applied when explicitly
  *    requested via `nativeID = "nsh:z:<dp>"` so generic 2D cards and banners never pop in front of
  *    sticky headers, popups, dropdown menus, or sheets.
- * 3. **System frosted glass (`Modifier.backgroundMaterial`)**: maps `backdropBlurDp > 0` (or
- *    `nativeID = "nsh:glass:<thin|regular|thick|thickest>"`) to PICO Vibrant frosted glass while
- *    strictly avoiding double-stacking on the root of an already frosted-glass `WindowContainer`.
+ * 3. **System frosted glass (`Modifier.backgroundMaterial`)**: resolves one PICO Vibrant material
+ *    from official glass, a legacy `nsh:glass:*` native ID, or backdrop blur. An already glazed
+ *    window root uses its `WindowContainer` material.
  */
 object PicoSpatialDecorator : SpatialDecorator {
 
     private const val Z_PREFIX = "nsh:z:"
-    private const val GLASS_PREFIX = "nsh:glass:"
     internal const val HOVER_NONE_ID = "nsh:hover:none"
 
     @Composable
@@ -170,17 +204,12 @@ object PicoSpatialDecorator : SpatialDecorator {
         val style = node.style
         val nativeId = node.nativeId
 
-        // 1. Frosted glass material (never stack on the root of a WindowContainer that already has materialbackground=1)
-        if (!isRootOfGlassWindow) {
-            val explicitGlass = nativeId?.takeIf { it.startsWith(GLASS_PREFIX) }?.removePrefix(GLASS_PREFIX)
-            val blurDp = style?.backdropBlurDp ?: 0f
-            if (explicitGlass != null || blurDp > 0f) {
-                val mat = when {
-                    explicitGlass == "thin" || (explicitGlass == null && blurDp < 10f) -> Material.Thin
-                    explicitGlass == "thick" || (explicitGlass == null && blurDp in 20f..32f) -> Material.Thick
-                    explicitGlass == "thickest" || (explicitGlass == null && blurDp > 32f) -> Material.Thickest
-                    else -> Material.Regular
-                }
+        val glass = style?.glass
+        val effect = glass?.effect ?: GlassEffect.NONE
+        val material = resolveNodeGlassMaterial(effect, nativeId, style?.backdropBlurDp ?: 0f, isRootOfGlassWindow)
+        if (material != null) {
+            // Official glass already has its exact node clip in the renderer.
+            if (effect == GlassEffect.NONE) {
                 val clipRadii = resolveFrostedGlassClipRadiiDp(
                     cornerRadiiDp = style?.cornerRadiiDp,
                     widthDp = node.frame.widthDp,
@@ -196,11 +225,18 @@ object PicoSpatialDecorator : SpatialDecorator {
                         ),
                     )
                 }
-                result = result.backgroundMaterial(
-                    enable = true,
-                    style = mat,
-                    highlight = MaterialHighlight.Automatic,
-                )
+            }
+            result = result.backgroundMaterial(
+                enable = true,
+                style = material,
+                highlight = if (effect != GlassEffect.NONE && glass?.interactive == true && isHoveredOrPressed) {
+                    MaterialHighlight.Visible
+                } else {
+                    MaterialHighlight.Automatic
+                },
+            )
+            if (effect != GlassEffect.NONE) {
+                result = result.background(Color(glass?.tintArgb ?: DEFAULT_NODE_GLASS_TINT_ARGB))
             }
         }
 

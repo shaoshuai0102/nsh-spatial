@@ -46,6 +46,7 @@ object MountOpcodes {
     const val SHADER_TRANSITION = 36
     const val SHADER_INPUT = 37
     const val NAV_SHADER = 38
+    const val GPU_VIEW = 39
 }
 
 /** `nsh_core::ViewKind` discriminant values encoded in `CREATE`. */

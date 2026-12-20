@@ -59,6 +59,14 @@ data class DecodedGradient(
     val values: FloatArray? = null,
 )
 
+enum class GlassEffect { NONE, REGULAR, CLEAR }
+
+data class DecodedGlass(val effect: GlassEffect, val tintArgb: Int?, val interactive: Boolean) {
+    companion object {
+        val None = DecodedGlass(GlassEffect.NONE, null, false)
+    }
+}
+
 data class DecodedStyle(
     val id: Int,
     val backgroundArgb: Int,
@@ -84,6 +92,8 @@ data class DecodedStyle(
     val boxShadowBlurDp: Float,
     val boxShadowColorArgb: Int,
     val gradients: List<DecodedGradient> = emptyList(),
+    val animationFrameRate: Float = 0f,
+    val glass: DecodedGlass = DecodedGlass.None,
 )
 
 data class DecodedText(
@@ -112,6 +122,8 @@ data class DecodedImage(
     val positionXFlags: Int,
     val positionY: Float,
     val positionYFlags: Int,
+    val pixelated: Boolean = false,
+    val sourceIsPixelBuffer: Boolean = false,
 )
 
 data class DecodedScrollBehavior(
@@ -127,6 +139,8 @@ data class DecodedScrollBehavior(
     val insetRightDp: Float,
     val insetBottomDp: Float,
     val insetLeftDp: Float,
+    val fadingEdgeStartDp: Float = 0f,
+    val fadingEdgeEndDp: Float = 0f,
 )
 
 data class DecodedViewProps(
@@ -162,6 +176,7 @@ data class DecodedScreenConfig(
     val backTitle: String?,
     val centerTitle: Boolean,
     val hidesBottomBar: Boolean,
+    val headerBackgroundOnScroll: Boolean = false,
 )
 
 data class DecodedInputConfig(

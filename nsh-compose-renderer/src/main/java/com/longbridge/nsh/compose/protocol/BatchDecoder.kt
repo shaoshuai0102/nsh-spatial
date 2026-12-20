@@ -7,12 +7,14 @@ import kotlin.math.abs
 enum class NshProtocolVersion {
     /** Official `longbridge/nsh` v0.8.1 binary batch layout. */
     V0_8_1,
-    /** Official `longbridge/nsh` v0.9.0+ binary batch layout (default). */
+    /** Official `longbridge/nsh` v0.9.0 binary batch layout (legacy default). */
     V0_9_0,
+    /** Official `longbridge/nsh` v0.10.1 binary batch layout. */
+    V0_10_1,
 }
 
 /**
- * Pure-Kotlin binary mount-batch decoder matching `crates/nsh-platform-android/src/encode.rs` (v0.9.0 & v0.8.1).
+ * Pure-Kotlin binary mount-batch decoder matching `crates/nsh-platform-android/src/encode.rs` (v0.8.1, v0.9.0 and v0.10.1).
  *
  * Every opcode consumes the exact byte count written by `encode.rs` so the stream stays aligned
  * across arbitrary production apps, while remaining 100% JVM-unit-testable with zero Android UI deps.
@@ -34,7 +36,7 @@ object BatchDecoder {
                 MountOpcodes.REMOVE -> consumer.onRemove(b.int)
                 MountOpcodes.DELETE -> consumer.onDelete(b.int)
                 MountOpcodes.FRAME -> consumer.onFrame(b.int, b.float, b.float, b.float, b.float)
-                MountOpcodes.VIEW_STYLE -> decodeStyle(b, consumer)
+                MountOpcodes.VIEW_STYLE -> decodeStyle(b, consumer, version)
                 MountOpcodes.TEXT -> decodeText(b, objects, consumer)
                 MountOpcodes.EVENTS -> {
                     val id = b.int
@@ -42,7 +44,7 @@ object BatchDecoder {
                     val high = (b.int.toLong() and 0xffffffffL) or (b.int.toLong() shl 32)
                     consumer.onEvents(id, low, high)
                 }
-                MountOpcodes.IMAGE -> decodeImage(b, objects, consumer)
+                MountOpcodes.IMAGE -> decodeImage(b, objects, consumer, version)
                 MountOpcodes.SCROLL_CONFIG -> {
                     consumer.onScrollConfig(b.int, b.int != 0, b.int != 0, b.int, b.int != 0)
                 }
@@ -60,7 +62,7 @@ object BatchDecoder {
                 }
                 MountOpcodes.APPEARANCE -> consumer.onAppearance(b.int)
                 MountOpcodes.LAYOUT_DIRECTION -> consumer.onLayoutDirection(b.int != 0)
-                MountOpcodes.SCROLL_BEHAVIOR -> decodeScrollBehavior(b, consumer)
+                MountOpcodes.SCROLL_BEHAVIOR -> decodeScrollBehavior(b, consumer, version)
                 MountOpcodes.SCROLL_CONTENT -> consumer.onScrollContent(b.int, b.float, b.float)
                 MountOpcodes.SCROLL_BY -> consumer.onScrollBy(b.int, b.float, b.float)
                 MountOpcodes.REFRESHING -> consumer.onRefreshing(b.int, b.int != 0)
@@ -74,7 +76,7 @@ object BatchDecoder {
                 MountOpcodes.ACCESSIBILITY_LABEL -> {
                     consumer.onAccessibilityLabel(b.int, optObjString(objects, b.int))
                 }
-                MountOpcodes.SCREEN_CONFIG -> decodeScreenConfig(b, objects, consumer)
+                MountOpcodes.SCREEN_CONFIG -> decodeScreenConfig(b, objects, consumer, version)
                 MountOpcodes.NATIVE_PROPS -> skipNativeProps(b, objects)
                 MountOpcodes.STICKY_CELLS -> {
                     val id = b.int
@@ -86,6 +88,7 @@ object BatchDecoder {
                         cells[i] = b.int
                         start[i] = b.float
                         end[i] = b.float
+                        if (version == NshProtocolVersion.V0_10_1) b.int // pinned, applied by the native animator
                     }
                     consumer.onStickyCells(id, cells, start, end)
                 }
@@ -142,13 +145,20 @@ object BatchDecoder {
                     }
                     consumer.onComponentProps(id, props, seq)
                 }
-                else -> throw IllegalStateException("nsh-compose: unknown mount opcode $op at offset ${b.position() - 4}")
+                MountOpcodes.GPU_VIEW -> {
+                    if (version != NshProtocolVersion.V0_10_1) unknownOpcode(op, b)
+                    b.int // node ID; the Compose backend does not present upstream GPU textures
+                }
+                else -> unknownOpcode(op, b)
             }
         }
         consumer.onBatchEnd(seq)
     }
 
-    private fun decodeStyle(b: ByteBuffer, consumer: BatchConsumer) {
+    private fun unknownOpcode(op: Int, buffer: ByteBuffer): Nothing =
+        throw IllegalStateException("nsh-compose: unknown mount opcode $op at offset ${buffer.position() - 4}")
+
+    private fun decodeStyle(b: ByteBuffer, consumer: BatchConsumer, version: NshProtocolVersion) {
         val id = b.int
         val background = b.int
         val radii = floatArrayOf(b.float, b.float, b.float, b.float)
@@ -203,6 +213,20 @@ object BatchDecoder {
         b.int; b.float; b.float // keyframes, animationDuration, animationDelay
         for (i in 0 until 4) b.float // animationEasing
         b.int // iterations
+        val animationFrameRate = if (version == NshProtocolVersion.V0_10_1) b.float else 0f
+        val glass = if (version == NshProtocolVersion.V0_10_1) {
+            val effect = when (val value = b.int) {
+                0 -> GlassEffect.NONE
+                1 -> GlassEffect.REGULAR
+                2 -> GlassEffect.CLEAR
+                else -> error("nsh-compose: unknown glass effect $value on node $id")
+            }
+            val tint = optColor(b)
+            val interactive = b.int != 0
+            DecodedGlass(effect, tint, interactive)
+        } else {
+            DecodedGlass.None
+        }
 
         consumer.onStyle(
             DecodedStyle(
@@ -230,6 +254,8 @@ object BatchDecoder {
                 boxShadowBlurDp = firstShadowBlur,
                 boxShadowColorArgb = firstShadowColor,
                 gradients = gradients,
+                animationFrameRate = animationFrameRate,
+                glass = glass,
             )
         )
     }
@@ -383,7 +409,7 @@ object BatchDecoder {
         )
     }
 
-    private fun decodeImage(b: ByteBuffer, objects: Array<Any?>, consumer: BatchConsumer) {
+    private fun decodeImage(b: ByteBuffer, objects: Array<Any?>, consumer: BatchConsumer, version: NshProtocolVersion) {
         val id = b.int
         val uriIdx = b.int
         val mode = b.int
@@ -394,7 +420,8 @@ object BatchDecoder {
         val x = b.float
         val yFlags = b.int
         val y = b.float
-        b.int // transientFlags
+        val sourceFlags = b.int
+        val pixelated = version == NshProtocolVersion.V0_10_1 && b.int != 0
         consumer.onImage(
             DecodedImage(
                 id = id,
@@ -407,11 +434,13 @@ object BatchDecoder {
                 positionXFlags = xFlags,
                 positionY = y,
                 positionYFlags = yFlags,
+                pixelated = pixelated,
+                sourceIsPixelBuffer = version == NshProtocolVersion.V0_10_1 && (sourceFlags and 1) != 0,
             )
         )
     }
 
-    private fun decodeScrollBehavior(b: ByteBuffer, consumer: BatchConsumer) {
+    private fun decodeScrollBehavior(b: ByteBuffer, consumer: BatchConsumer, version: NshProtocolVersion) {
         val id = b.int
         val paging = b.int != 0
         val interval = b.float
@@ -425,6 +454,11 @@ object BatchDecoder {
         b.int; b.float; b.float; b.int; b.int; b.int // zooms..center
         b.int; b.float // ownIndicator, indicatorHeight
         b.float; b.float; b.float; b.float // barTop..barLeft
+        val (fadingEdgeStart, fadingEdgeEnd) = if (version == NshProtocolVersion.V0_10_1) {
+            b.float to b.float
+        } else {
+            0f to 0f
+        }
         consumer.onScrollBehavior(
             DecodedScrollBehavior(
                 id = id,
@@ -439,6 +473,8 @@ object BatchDecoder {
                 insetRightDp = right,
                 insetBottomDp = bottom,
                 insetLeftDp = left,
+                fadingEdgeStartDp = fadingEdgeStart,
+                fadingEdgeEndDp = fadingEdgeEnd,
             )
         )
     }
@@ -492,7 +528,7 @@ object BatchDecoder {
         }
         val focusable = b.int
         b.int // keyParent
-        if (version >= NshProtocolVersion.V0_9_0) {
+        if (version != NshProtocolVersion.V0_8_1) {
             b.int // sheetScrollHandoff (added in v0.9.0)
         }
         consumer.onViewProps(
@@ -513,12 +549,13 @@ object BatchDecoder {
         )
     }
 
-    private fun decodeScreenConfig(b: ByteBuffer, objects: Array<Any?>, consumer: BatchConsumer) {
+    private fun decodeScreenConfig(b: ByteBuffer, objects: Array<Any?>, consumer: BatchConsumer, version: NshProtocolVersion) {
         val id = b.int
         val title = optObjString(objects, b.int)
         val shown = b.int != 0
         b.int // largeTitles (iOS)
         val transparent = b.int != 0
+        val backgroundOnScroll = version == NshProtocolVersion.V0_10_1 && b.int != 0
         val tint = optColor(b)
         val background = optColor(b)
         val titleColor = optColor(b)
@@ -539,6 +576,7 @@ object BatchDecoder {
                 title = title,
                 headerShown = shown,
                 headerTransparent = transparent,
+                headerBackgroundOnScroll = backgroundOnScroll,
                 tintArgb = tint,
                 backgroundArgb = background,
                 titleColorArgb = titleColor,
@@ -750,7 +788,7 @@ object BatchDecoder {
             0 -> { b.int; b.int; b.int; b.int }
             1 -> {
                 b.int // id
-                if (version >= NshProtocolVersion.V0_9_0) {
+                if (version != NshProtocolVersion.V0_8_1) {
                     b.int; b.int; b.int // url, maxBytes, maxDuration
                 }
             }

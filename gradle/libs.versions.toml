@@ -8,7 +8,7 @@ junit = "4.13.2"
 androidxCore = "1.15.0"
 androidxActivity = "1.10.1"
 androidxLifecycle = "2.8.7"
-nsh = "0.9.0"
+nsh = "0.10.1"
 
 [libraries]
 pico-bom = { group = "com.pico.spatial", name = "bom", version.ref = "picoBom" }

@@ -142,7 +142,7 @@ fun createPicoStageImmersion(
  */
 class PicoSpatialRuntime @JvmOverloads constructor(
     context: Context,
-    protocolVersion: NshProtocolVersion = NshProtocolVersion.V0_9_0,
+    protocolVersion: NshProtocolVersion = SpatialJniBridge.runtimeProtocolVersion(),
     trace: Boolean = false,
     allStoppedDebounceMs: Long = AndroidMultiWindowLifecycle.DEFAULT_ALL_STOPPED_DEBOUNCE_MS,
 ) : PlatformWindowDriver {
@@ -358,6 +358,11 @@ class PicoSpatialRuntime @JvmOverloads constructor(
         merged["appWindowProtocol"] = 1
         merged["windowMaterialProtocol"] = 1
         merged["sideToolbarProtocol"] = 1
+        if (session.protocolVersion == NshProtocolVersion.V0_10_1) {
+            merged["nativeGlass"] = 1
+        } else {
+            merged.remove("nativeGlass")
+        }
         return merged
     }
 

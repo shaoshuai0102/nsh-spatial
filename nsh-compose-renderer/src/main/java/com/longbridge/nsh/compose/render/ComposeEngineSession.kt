@@ -109,10 +109,14 @@ fun interface ComposeComponentFactory {
 class ComposeEngineSession(
     context: Context,
     val windowHost: AppWindowHost = AppWindowHost(),
-    val protocolVersion: NshProtocolVersion = NshProtocolVersion.V0_9_0,
+    val protocolVersion: NshProtocolVersion = SpatialJniBridge.runtimeProtocolVersion(),
     trace: Boolean = false,
 ) {
     val appContext: Context = context.applicationContext
+    init {
+        SpatialJniBridge.checkRuntimeProtocol(protocolVersion)
+    }
+
     val windowRegistry: WindowRegistry
         get() = windowHost.registry
     val nshView: NshView = NshView(appContext, trace)

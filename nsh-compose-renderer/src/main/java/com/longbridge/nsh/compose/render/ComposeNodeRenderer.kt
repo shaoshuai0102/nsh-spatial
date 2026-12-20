@@ -51,6 +51,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shadow
@@ -89,6 +91,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import com.longbridge.nsh.SpatialJniBridge
+import com.longbridge.nsh.compose.protocol.GlassEffect
 import com.longbridge.nsh.compose.protocol.NodeKinds
 import com.longbridge.nsh.compose.protocol.PointerEventsMode
 import com.longbridge.nsh.compose.tree.NodeState
@@ -770,6 +773,7 @@ fun ComposeNodeSubtree(
     val frame = node.frame
     val density = LocalDensity.current
     val decorator = LocalSpatialDecorator.current
+    val hasNodeGlass = style?.glass?.let { it.effect != GlassEffect.NONE } == true
     val effectiveFrostedContext = resolveEffectiveFrostedGlassContext(
         parentInFrostedGlassContext = inFrostedGlassContext,
         nativeId = node.nativeId,
@@ -796,7 +800,7 @@ fun ComposeNodeSubtree(
         RectangleShape
     }
 
-    val childOutset = if (isWindowRoot) {
+    val childOutset = if (isWindowRoot || hasNodeGlass) {
         ChildOutsetDp.Zero
     } else {
         computeUnclippedChildOutsetDp(session.tree.observableNodes, node)
@@ -842,13 +846,10 @@ fun ComposeNodeSubtree(
         )
     }
 
-    // Spatial elevation & backdrop material via vendor-neutral SPI
-    mod = decorator.decorateNode(
-        modifier = mod,
-        node = node,
-        isHoveredOrPressed = effectivePressed || isHovered,
-        isRootOfGlassWindow = isWindowRoot && isFrostedGlassWindow,
-    )
+    val isRootOfGlassWindow = isWindowRoot && isFrostedGlassWindow
+    if (!hasNodeGlass) {
+        mod = decorator.decorateNode(mod, node, effectivePressed || isHovered, isRootOfGlassWindow)
+    }
 
     // Draw-phase animated transforms & opacity (`Native.afterBatch` / `Native.tick`) — zero recomposition!
     // Applied BEFORE spatial hover decoration so out-of-process gaze collision & hover layers track
@@ -867,6 +868,10 @@ fun ComposeNodeSubtree(
         rotationX = if (anim.has(8)) anim.rotateXDeg else (style?.rotateXDeg ?: 0f)
         rotationY = if (anim.has(9)) anim.rotateYDeg else (style?.rotateYDeg ?: 0f)
     }
+    if (hasNodeGlass) {
+        // Glass and its foreground share the node's bounds and animated transform.
+        mod = decorator.decorateNode(mod.clip(shape), node, effectivePressed || isHovered, isRootOfGlassWindow)
+    }
 
     // Spatial gaze hover decoration (single-layer clipped highlight on cards, grouped scale + clipped
     // highlight on compact buttons). Only apply a separate `.clip(shape)` when `decorateInteractive`
@@ -876,9 +881,9 @@ fun ComposeNodeSubtree(
         mod = decorator.decorateInteractive(mod, node, radii, maxRadius)
     }
 
-    if (mod === beforeInteractive && (style?.clipOverflow == true || maxRadius > 0f)) {
+    if (!hasNodeGlass && mod === beforeInteractive && (style?.clipOverflow == true || maxRadius > 0f)) {
         mod = mod.clip(shape)
-    } else if (mod !== beforeInteractive && style?.clipOverflow == true && maxRadius <= 0f) {
+    } else if (!hasNodeGlass && mod !== beforeInteractive && style?.clipOverflow == true && maxRadius <= 0f) {
         mod = mod.clip(RectangleShape)
     }
 
@@ -1018,7 +1023,9 @@ fun ComposeNodeSubtree(
     // Passive `:active` state forwarding (`STATE_PRESSED = 1` without press callbacks).
     // Observes `PointerEventPass.Initial` without calling `change.consume()` so parent pressables
     // continue receiving click/press events unimpeded.
-    if (interactionRouting.attachPassivePressObserver) {
+    if (interactionRouting.attachPassivePressObserver ||
+        (selfAcceptsPointer && hasNodeGlass && style?.glass?.interactive == true)
+    ) {
         DisposableEffect(node.id) {
             onDispose { isPassivePressed = false }
         }
@@ -1607,8 +1614,12 @@ private fun RenderImageNode(
     Box(modifier = modifier) {
         val bmp = bitmap
         if (bmp != null) {
+            val pixelated = img?.pixelated == true
+            val painter = remember(bmp, pixelated) {
+                BitmapPainter(bmp, filterQuality = if (pixelated) FilterQuality.None else FilterQuality.Low)
+            }
             Image(
-                bitmap = bmp,
+                painter = painter,
                 contentDescription = if (selfA11yBlocked) null else node.accessibilityLabel,
                 contentScale = scale,
                 colorFilter = tintFilter,
