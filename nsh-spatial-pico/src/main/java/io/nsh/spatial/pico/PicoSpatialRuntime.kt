@@ -358,7 +358,7 @@ class PicoSpatialRuntime @JvmOverloads constructor(
         merged["appWindowProtocol"] = 1
         merged["windowMaterialProtocol"] = 1
         merged["sideToolbarProtocol"] = 1
-        if (session.protocolVersion == NshProtocolVersion.V0_10_1) {
+        if (session.protocolVersion.supportsNativeGlass) {
             merged["nativeGlass"] = 1
         } else {
             merged.remove("nativeGlass")

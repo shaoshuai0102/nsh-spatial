@@ -33,7 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class NshView extends FrameLayout {
     private static final String TAG = "NshSpatialView";
-    private static final int SHARE_TEXT_V0101 = 106; // Native.SHARE_TEXT in v0.10.1.
+    private static final int SHARE_TEXT = 106; // Native.SHARE_TEXT since v0.10.1.
 
     public interface ErrorListener {
         void onError(String message);
@@ -115,6 +115,15 @@ public class NshView extends FrameLayout {
     }
 
     NshView(Context context, boolean trace, File dataDir, File cacheDir) {
+        this(context, trace, dataDir, cacheDir, 0);
+    }
+
+    /** The constructor used by the v0.12.0 JNI host for a Rust AppView. */
+    NshView(Context context, long making) {
+        this(context, false, null, null, making);
+    }
+
+    private NshView(Context context, boolean trace, File dataDir, File cacheDir, long making) {
         super(context.getApplicationContext());
         Context app = context.getApplicationContext();
         if (context instanceof Activity) {
@@ -127,7 +136,8 @@ public class NshView extends FrameLayout {
         File cache = cacheDir != null ? cacheDir : new File(app.getCacheDir(), "nsh");
         support.mkdirs();
         cache.mkdirs();
-        handle = Native.create(this, density, trace, support.getAbsolutePath(), cache.getAbsolutePath());
+        handle = SpatialRuntimeAbi.create(
+            this, density, trace, support.getAbsolutePath(), cache.getAbsolutePath(), making);
     }
 
     public void setSpatialSink(SpatialSink sink) {
@@ -151,7 +161,7 @@ public class NshView extends FrameLayout {
         return density;
     }
 
-    /** Sets the host UI zoom on v0.10.1. Call on the UI thread. */
+    /** Sets the host UI zoom on v0.10.1 and newer. Call on the UI thread. */
     public void setUiScale(float scale) {
         uiScale = Float.isFinite(scale) && scale > 0f ? Math.max(0.5f, Math.min(3f, scale)) : 1f;
         if (environmentPublisher != null) {
@@ -288,16 +298,21 @@ public class NshView extends FrameLayout {
 
     public boolean loadBundleFile(File file) {
         if (handle == 0 || file == null || !file.isFile()) return false;
+        boolean bytecode = file.getName().endsWith(".nshc");
+        boolean current = SpatialRuntimeAbi.protocol() == NshProtocolVersion.V0_12_0;
+        if (current && bytecode) {
+            reportError("bytecode only loads from APK assets or a signed package; load bundle.js");
+            return false;
+        }
         try {
             File dir = file.getParentFile();
             assetDir = dir;
             assetApk = null;
             byte[] code = readAllBytes(new FileInputStream(file));
-            boolean bytecode = file.getName().endsWith(".nshc");
             String caps = readOptionalText(dir != null ? new File(dir, "capabilities.json") : null);
             String app = readOptionalText(dir != null ? new File(dir, "app.json") : null);
-            String updater = readOptionalText(dir != null ? new File(dir, "nsh-updater.json") : null);
-            Native.load(handle, code, bytecode, null, caps, app, updater);
+            String updater = !current && dir != null ? readOptionalText(new File(dir, "nsh-updater.json")) : null;
+            SpatialRuntimeAbi.load(handle, code, bytecode, null, caps, app, updater, null, null);
             return true;
         } catch (IOException e) {
             Log.e(TAG, "Failed to load bundle file " + file, e);
@@ -306,7 +321,7 @@ public class NshView extends FrameLayout {
     }
 
     public boolean loadAssetBundle(String assetDirPath) {
-        return loadAssetBundle(assetDirPath, false);
+        return loadAssetBundle(assetDirPath, SpatialRuntimeAbi.protocol() == NshProtocolVersion.V0_12_0);
     }
 
     public boolean loadAssetBundle(String assetDirPath, boolean withPackages) {
@@ -330,10 +345,12 @@ public class NshView extends FrameLayout {
             String caps = readApkAssetText(base + "/capabilities.json");
             String app = readApkAssetText(base + "/app.json");
             String updater = withPackages ? readApkAssetText(base + "/assets/nsh-updater.json") : null;
-            if (withPackages && updater == null) {
+            boolean current = SpatialRuntimeAbi.protocol() == NshProtocolVersion.V0_12_0;
+            if (withPackages && !current && updater == null) {
                 updater = readApkAssetText(base + "/nsh-updater.json");
             }
-            Native.load(handle, code, bytecode, null, caps, app, updater);
+            SpatialRuntimeAbi.load(handle, code, bytecode, null, caps, app, updater, null,
+                current && withPackages ? base : null);
             return true;
         } catch (Exception e) {
             Log.e(TAG, "Failed to load asset bundle " + assetDirPath, e);
@@ -341,10 +358,15 @@ public class NshView extends FrameLayout {
         }
     }
 
+    /** Called by the v0.12.0 updater on the UI thread to reopen the APK launcher in place. */
+    void relaunch(String dir) {
+        loadAssetBundle(dir);
+    }
+
     public boolean loadInlineCode(String jsCode, String capabilitiesJson, String appJson) {
         if (handle == 0 || jsCode == null) return false;
         byte[] bytes = jsCode.getBytes(StandardCharsets.UTF_8);
-        Native.load(handle, bytes, false, null, capabilitiesJson, appJson, null);
+        SpatialRuntimeAbi.load(handle, bytes, false, null, capabilitiesJson, appJson, null, null, null);
         return true;
     }
 
@@ -366,12 +388,12 @@ public class NshView extends FrameLayout {
         }
     }
 
-    /** Delivers Android shared text through NSH's v0.10.1 openText event. */
+    /** Delivers Android shared text through NSH's openText event. */
     public void openText(String text, String subject) {
         long h = handle;
         if (h != 0 && text != null && !text.isEmpty()
-                && SpatialJniBridge.runtimeProtocolVersion() == NshProtocolVersion.V0_10_1) {
-            Native.eventMap(h, 1, SHARE_TEXT_V0101, new String[]{"text", "subject"},
+                && SpatialRuntimeAbi.protocol().getSupportsNativeGlass()) {
+            Native.eventMap(h, 1, SHARE_TEXT, new String[]{"text", "subject"},
                 new Object[]{text, subject == null ? "" : subject});
         }
     }
@@ -383,7 +405,7 @@ public class NshView extends FrameLayout {
     }
 
     public void handleNotificationIntent(Intent intent) {
-        Notifications.handleIntent(intent);
+        SpatialRuntimeAbi.handleNotificationIntent(getContext(), intent);
     }
 
     public boolean handleBack() {
@@ -489,6 +511,12 @@ public class NshView extends FrameLayout {
             SpatialSink sink = spatialSink;
             if (sink != null) sink.onError(message);
         });
+    }
+
+    /** Error callback used by the v0.12.0 runtime. */
+    void reportError(int kind, String message, String stack) {
+        if (stack != null && !stack.isEmpty()) Log.e(TAG, stack);
+        reportError(message);
     }
 
     byte[] readAsset(String uri) {

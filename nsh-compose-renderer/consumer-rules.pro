@@ -1,6 +1,7 @@
 # Keep NSH JNI peer & sibling JNI helpers accessed by libnsh.so via cached method IDs
 -keep class com.longbridge.nsh.NshView { *; }
 -keep class com.longbridge.nsh.Native { *; }
+-keep class com.longbridge.nsh.Notifications { *; }
 -keep class com.longbridge.nsh.TextLayouts { *; }
 -keep class com.longbridge.nsh.TextLayouts$* { *; }
 -keep class com.longbridge.nsh.Net { *; }
