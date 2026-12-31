@@ -4,17 +4,19 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 
-enum class NshProtocolVersion {
+enum class NshProtocolVersion(val supportsNativeGlass: Boolean = false) {
     /** Official `longbridge/nsh` v0.8.1 binary batch layout. */
     V0_8_1,
     /** Official `longbridge/nsh` v0.9.0 binary batch layout (legacy default). */
     V0_9_0,
     /** Official `longbridge/nsh` v0.10.1 binary batch layout. */
-    V0_10_1,
+    V0_10_1(true),
+    /** Official `longbridge/nsh` v0.12.0 binary batch layout. */
+    V0_12_0(true),
 }
 
 /**
- * Pure-Kotlin binary mount-batch decoder matching `crates/nsh-platform-android/src/encode.rs` (v0.8.1, v0.9.0 and v0.10.1).
+ * Pure-Kotlin binary mount-batch decoder matching `crates/nsh-platform-android/src/encode.rs`.
  *
  * Every opcode consumes the exact byte count written by `encode.rs` so the stream stays aligned
  * across arbitrary production apps, while remaining 100% JVM-unit-testable with zero Android UI deps.
@@ -37,7 +39,7 @@ object BatchDecoder {
                 MountOpcodes.DELETE -> consumer.onDelete(b.int)
                 MountOpcodes.FRAME -> consumer.onFrame(b.int, b.float, b.float, b.float, b.float)
                 MountOpcodes.VIEW_STYLE -> decodeStyle(b, consumer, version)
-                MountOpcodes.TEXT -> decodeText(b, objects, consumer)
+                MountOpcodes.TEXT -> decodeText(b, objects, consumer, version)
                 MountOpcodes.EVENTS -> {
                     val id = b.int
                     val low = (b.int.toLong() and 0xffffffffL) or (b.int.toLong() shl 32)
@@ -77,7 +79,7 @@ object BatchDecoder {
                     consumer.onAccessibilityLabel(b.int, optObjString(objects, b.int))
                 }
                 MountOpcodes.SCREEN_CONFIG -> decodeScreenConfig(b, objects, consumer, version)
-                MountOpcodes.NATIVE_PROPS -> skipNativeProps(b, objects)
+                MountOpcodes.NATIVE_PROPS -> skipNativeProps(b, objects, version)
                 MountOpcodes.STICKY_CELLS -> {
                     val id = b.int
                     val n = b.int
@@ -88,7 +90,7 @@ object BatchDecoder {
                         cells[i] = b.int
                         start[i] = b.float
                         end[i] = b.float
-                        if (version == NshProtocolVersion.V0_10_1) b.int // pinned, applied by the native animator
+                        if (version.supportsNativeGlass) b.int // pinned, applied by the native animator
                     }
                     consumer.onStickyCells(id, cells, start, end)
                 }
@@ -96,11 +98,11 @@ object BatchDecoder {
                     consumer.onModalConfig(b.int, b.int, b.int, b.int != 0, b.int != 0)
                 }
                 MountOpcodes.LAYOUT_ANIMATION -> {
-                    skipTransition(b)
-                    skipTransition(b)
-                    skipTransition(b)
+                    skipTransition(b, version)
+                    skipTransition(b, version)
+                    skipTransition(b, version)
                 }
-                MountOpcodes.INPUT -> decodeInput(b, objects, consumer)
+                MountOpcodes.INPUT -> decodeInput(b, objects, consumer, version)
                 MountOpcodes.INPUT_VALUE -> {
                     val id = b.int
                     val text = (objects[b.int] as? String) ?: ""
@@ -121,6 +123,7 @@ object BatchDecoder {
                 }
                 MountOpcodes.SHADER_TRANSITION -> {
                     b.int; b.float
+                    if (version == NshProtocolVersion.V0_12_0) b.int // reverse
                 }
                 MountOpcodes.SHADER_INPUT -> {
                     b.int
@@ -146,8 +149,13 @@ object BatchDecoder {
                     consumer.onComponentProps(id, props, seq)
                 }
                 MountOpcodes.GPU_VIEW -> {
-                    if (version != NshProtocolVersion.V0_10_1) unknownOpcode(op, b)
+                    if (!version.supportsNativeGlass) unknownOpcode(op, b)
                     b.int // node ID; the Compose backend does not present upstream GPU textures
+                }
+                MountOpcodes.FRAME_CONTENT, MountOpcodes.FRAME_FROM -> {
+                    if (version != NshProtocolVersion.V0_12_0) unknownOpcode(op, b)
+                    // Shared transitions are owned by the upstream Android View navigator.
+                    skipWords(b, if (op == MountOpcodes.FRAME_CONTENT) 4 else 7)
                 }
                 else -> unknownOpcode(op, b)
             }
@@ -176,14 +184,24 @@ object BatchDecoder {
         val rotateX = b.float
         val rotateY = b.float
         val perspective = b.float
+        if (version == NshProtocolVersion.V0_12_0) b.float // skew
         val hasTint = b.int != 0
         val tintRaw = b.int
         val elevation = b.float
         b.int; b.float // originXFraction, originX
         b.int; b.float // originYFraction, originY
         b.int // backfaceHidden
-        b.int // hasClip
-        for (i in 0 until 12) b.float // clipPath
+        val clipKind = b.int
+        if (version == NshProtocolVersion.V0_12_0) {
+            when (clipKind) {
+                0 -> Unit
+                1 -> skipWords(b, 12) // inset offsets, fractions and radii
+                2, 3 -> skipWords(b, b.int * 4) // polygon points, then their fractions
+                else -> error("nsh-compose: unknown clip path kind $clipKind on node $id")
+            }
+        } else {
+            skipWords(b, 12) // Legacy inset fields are always present.
+        }
 
         // Effects (`Effects.java` `read`)
         val shadowCount = b.int
@@ -200,8 +218,9 @@ object BatchDecoder {
                 firstShadowColor = color
             }
         }
-        val gradients = readGradients(b) // gradients
-        skipGradients(b) // masks
+        val gradients = readGradients(b, version)
+        skipGradients(b, version) // masks
+        if (version == NshProtocolVersion.V0_12_0) b.int // backgroundClip: text
         skipFilters(b) // filters
         val backdropBlurDp = readFiltersBlur(b) // backdrop
         b.int // blend
@@ -213,8 +232,8 @@ object BatchDecoder {
         b.int; b.float; b.float // keyframes, animationDuration, animationDelay
         for (i in 0 until 4) b.float // animationEasing
         b.int // iterations
-        val animationFrameRate = if (version == NshProtocolVersion.V0_10_1) b.float else 0f
-        val glass = if (version == NshProtocolVersion.V0_10_1) {
+        val animationFrameRate = if (version.supportsNativeGlass) b.float else 0f
+        val glass = if (version.supportsNativeGlass) {
             val effect = when (val value = b.int) {
                 0 -> GlassEffect.NONE
                 1 -> GlassEffect.REGULAR
@@ -260,7 +279,7 @@ object BatchDecoder {
         )
     }
 
-    private fun readGradients(b: ByteBuffer): List<DecodedGradient> {
+    private fun readGradients(b: ByteBuffer, version: NshProtocolVersion): List<DecodedGradient> {
         val count = b.int
         if (count <= 0) return emptyList()
         val list = ArrayList<DecodedGradient>(count)
@@ -289,6 +308,7 @@ object BatchDecoder {
                     size = b.int
                     gx = b.float
                     gy = b.float
+                    skipGradientRadii(b, version, size)
                 }
                 else -> {
                     angle = b.float
@@ -335,13 +355,18 @@ object BatchDecoder {
         return list
     }
 
-    private fun skipGradients(b: ByteBuffer) {
+    private fun skipGradients(b: ByteBuffer, version: NshProtocolVersion) {
         val count = b.int
         for (i in 0 until count) {
             when (b.int) {
                 0 -> { b.float; b.int; b.int }
                 1 -> { b.float; b.int; b.int }
-                2 -> { b.int; b.int; b.float; b.float }
+                2 -> {
+                    b.int // circle
+                    val size = b.int
+                    b.float; b.float
+                    skipGradientRadii(b, version, size)
+                }
                 else -> { b.float; b.float; b.float }
             }
             b.int // repeating
@@ -354,6 +379,10 @@ object BatchDecoder {
                 if (written) b.int // unit
             }
         }
+    }
+
+    private fun skipGradientRadii(b: ByteBuffer, version: NshProtocolVersion, size: Int) {
+        if (version == NshProtocolVersion.V0_12_0 && size == 4) skipWords(b, 4)
     }
 
     private fun skipFilters(b: ByteBuffer) {
@@ -369,7 +398,7 @@ object BatchDecoder {
         return blur
     }
 
-    private fun decodeText(b: ByteBuffer, objects: Array<Any?>, consumer: BatchConsumer) {
+    private fun decodeText(b: ByteBuffer, objects: Array<Any?>, consumer: BatchConsumer, version: NshProtocolVersion) {
         val id = b.int
         val layout = objects[b.int]
         val x = b.float; val y = b.float; val w = b.float; val h = b.float
@@ -382,6 +411,7 @@ object BatchDecoder {
             linkRanges[i * 3 + 2] = b.int
             linkEvents[i] = (b.int.toLong() and 0xffffffffL) or (b.int.toLong() shl 32)
             b.int; b.int
+            if (version == NshProtocolVersion.V0_12_0) b.int // focus stop
         }
         val selectable = b.int
         val selectionColor = optColor(b)
@@ -421,7 +451,8 @@ object BatchDecoder {
         val yFlags = b.int
         val y = b.float
         val sourceFlags = b.int
-        val pixelated = version == NshProtocolVersion.V0_10_1 && b.int != 0
+        val pixelated = version.supportsNativeGlass && b.int != 0
+        if (version == NshProtocolVersion.V0_12_0) skipWords(b, 6) // source and placeholder natural sizes
         consumer.onImage(
             DecodedImage(
                 id = id,
@@ -435,7 +466,7 @@ object BatchDecoder {
                 positionY = y,
                 positionYFlags = yFlags,
                 pixelated = pixelated,
-                sourceIsPixelBuffer = version == NshProtocolVersion.V0_10_1 && (sourceFlags and 1) != 0,
+                sourceIsPixelBuffer = version.supportsNativeGlass && (sourceFlags and 1) != 0,
             )
         )
     }
@@ -454,7 +485,7 @@ object BatchDecoder {
         b.int; b.float; b.float; b.int; b.int; b.int // zooms..center
         b.int; b.float // ownIndicator, indicatorHeight
         b.float; b.float; b.float; b.float // barTop..barLeft
-        val (fadingEdgeStart, fadingEdgeEnd) = if (version == NshProtocolVersion.V0_10_1) {
+        val (fadingEdgeStart, fadingEdgeEnd) = if (version.supportsNativeGlass) {
             b.float to b.float
         } else {
             0f to 0f
@@ -513,12 +544,15 @@ object BatchDecoder {
         if (b.int != 0) {
             b.float; b.float; b.float; b.float; b.int; b.int
         }
+        val current = version == NshProtocolVersion.V0_12_0
+        val disabled = current && b.int != 0
+        if (current) b.int // keeps edge swipe
         b.int // selectableView
         b.int // continuesText
+        if (current) skipWords(b, 4) // selection margins, document token and line
         val menuCount = b.int
-        for (i in 0 until menuCount) {
-            b.int; b.int; b.int
-        }
+        val menuItemWords = if (current) 4 else 3
+        skipWords(b, menuCount.coerceAtLeast(0) * menuItemWords)
         val captureMode = b.int
         if (captureMode == 2) { // KeyCaptures.KEYS
             val count = b.int
@@ -545,6 +579,7 @@ object BatchDecoder {
                 nativeId = nativeId,
                 longPressDelayMs = longPressDelay,
                 focusable = focusable,
+                disabled = disabled,
             )
         )
     }
@@ -555,7 +590,7 @@ object BatchDecoder {
         val shown = b.int != 0
         b.int // largeTitles (iOS)
         val transparent = b.int != 0
-        val backgroundOnScroll = version == NshProtocolVersion.V0_10_1 && b.int != 0
+        val backgroundOnScroll = version.supportsNativeGlass && b.int != 0
         val tint = optColor(b)
         val background = optColor(b)
         val titleColor = optColor(b)
@@ -570,6 +605,7 @@ object BatchDecoder {
         val backTitle = optObjString(objects, b.int)
         val centerTitle = b.int == 1
         val hidesBottomBar = b.int != 0
+        if (version == NshProtocolVersion.V0_12_0) skipWords(b, b.int * 5) // shared hero links
         consumer.onScreenConfig(
             DecodedScreenConfig(
                 id = id,
@@ -594,7 +630,7 @@ object BatchDecoder {
         )
     }
 
-    private fun decodeInput(b: ByteBuffer, objects: Array<Any?>, consumer: BatchConsumer) {
+    private fun decodeInput(b: ByteBuffer, objects: Array<Any?>, consumer: BatchConsumer, version: NshProtocolVersion) {
         val id = b.int
         val size = b.float
         val weight = b.int
@@ -610,6 +646,8 @@ object BatchDecoder {
         val returnKey = b.int
         b.int // capitalize
         b.int // autoCorrect
+        val current = version == NshProtocolVersion.V0_12_0
+        if (current) b.int // spell checking
         val multiline = b.int != 0
         val maxLength = b.int
         val editable = b.int != 0
@@ -625,6 +663,8 @@ object BatchDecoder {
         b.int // pasteMaxSize
         b.int; b.int // scrollbarVisible, reportScroll
         optString(b, objects) // fontFeatures
+        if (current) b.int // font axes
+        val lineHeightSp = if (current) b.float else 0f
         consumer.onInputConfig(
             DecodedInputConfig(
                 id = id,
@@ -644,11 +684,12 @@ object BatchDecoder {
                 maxLength = maxLength,
                 editable = editable,
                 autoFocus = autoFocus,
+                lineHeightSp = lineHeightSp,
             )
         )
     }
 
-    private fun skipNativeProps(b: ByteBuffer, objects: Array<Any?>) {
+    private fun skipNativeProps(b: ByteBuffer, objects: Array<Any?>, version: NshProtocolVersion) {
         b.int // id
         when (b.int) {
             3 -> {
@@ -660,6 +701,7 @@ object BatchDecoder {
                 optString(b, objects); optString(b, objects); optString(b, objects)
                 b.int; b.int; b.int; b.int
                 optString(b, objects); optString(b, objects)
+                if (version == NshProtocolVersion.V0_12_0) b.int // deferDownloads
             }
             4 -> {
                 optString(b, objects); optString(b, objects)
@@ -669,13 +711,13 @@ object BatchDecoder {
         }
     }
 
-    private fun skipTransition(b: ByteBuffer) {
+    private fun skipTransition(b: ByteBuffer, version: NshProtocolVersion) {
         if (b.int == 0) return
         val curve = b.int
         b.float // damping
         if (curve == 6) {
-            val n = b.int
-            for (i in 0 until n) b.float
+            val n = if (version == NshProtocolVersion.V0_12_0) 3 else b.int
+            skipWords(b, n)
         }
         if (curve == 7) {
             for (i in 0 until 4) b.float
@@ -691,7 +733,7 @@ object BatchDecoder {
         version: NshProtocolVersion,
     ) {
         val id = b.int
-        when (b.int) {
+        when (val command = b.int) {
             0 -> consumer.onCommand(DecodedCommand.Focus(id), seq)
             1 -> consumer.onCommand(DecodedCommand.Blur(id), seq)
             2 -> consumer.onCommand(DecodedCommand.ScrollTo(id, b.float, b.float, b.int != 0), seq)
@@ -758,7 +800,7 @@ object BatchDecoder {
                 val words = b.int
                 b.position(b.position() + words * 4)
             }
-            44 -> skipNotificationCommand(b)
+            44 -> skipNotificationCommand(b, version)
             47 -> skipAudioCommand(b, version)
             26 -> consumer.onCommand(DecodedCommand.OpenUrl(b.int, (objects[b.int] as? String) ?: ""), seq)
             67 -> { b.int; b.int }
@@ -770,14 +812,34 @@ object BatchDecoder {
             65, 64, 17 -> { b.int }
             48 -> consumer.onCommand(DecodedCommand.Haptic(b.int), seq)
             54 -> { b.int }
+            in 71..77 -> {
+                if (version != NshProtocolVersion.V0_12_0) error("nsh-compose: unknown command for $version")
+                skipNewCommand(b, command)
+            }
             -1 -> {}
         }
     }
 
-    private fun skipNotificationCommand(b: ByteBuffer) {
+    private fun skipNewCommand(b: ByteBuffer, command: Int) {
+        when (command) {
+            71 -> when (b.int) { // media session subcommand
+                1, 3 -> skipWords(b, 3)
+                2 -> skipWords(b, 1)
+            }
+            72, 77 -> Unit // focus in place, end presses
+            73 -> skipWords(b, 1) // performance monitor
+            74, 75 -> skipWords(b, 4) // web download and input
+            76 -> skipWords(b, 2) // caret coordinate
+        }
+    }
+
+    private fun skipNotificationCommand(b: ByteBuffer, version: NshProtocolVersion) {
         when (b.int) {
             0 -> { b.int; b.int }
-            1 -> { b.int; b.int; b.int; b.int; b.int; b.int }
+            1 -> {
+                skipWords(b, 6)
+                if (version == NshProtocolVersion.V0_12_0) skipWords(b, b.int * 2 + 2)
+            }
             2, 4 -> { b.int }
             3, 5, -1 -> {}
         }
@@ -797,7 +859,12 @@ object BatchDecoder {
             5 -> { b.int; b.int; b.float; b.float; b.int }
             9 -> { b.int; b.int }
             10 -> { b.int; b.float; b.float; b.int }
+            -1 -> Unit
         }
+    }
+
+    private fun skipWords(b: ByteBuffer, count: Int) {
+        b.position(b.position() + count * Int.SIZE_BYTES)
     }
 
     private fun optColor(b: ByteBuffer): Int? {

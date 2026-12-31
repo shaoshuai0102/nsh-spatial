@@ -156,6 +156,7 @@ data class DecodedViewProps(
     val nativeId: String?,
     val longPressDelayMs: Float,
     val focusable: Int,
+    val disabled: Boolean = false,
 )
 
 data class DecodedScreenConfig(
@@ -197,6 +198,7 @@ data class DecodedInputConfig(
     val maxLength: Int,
     val editable: Boolean,
     val autoFocus: Boolean,
+    val lineHeightSp: Float = 0f,
 )
 
 sealed interface DecodedCommand {

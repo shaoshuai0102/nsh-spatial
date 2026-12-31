@@ -14,7 +14,7 @@ plugins {
 
 val nshVersion = libs.versions.nsh.get()
 val nshEmbedUrl = "https://github.com/longbridge/nsh/releases/download/v$nshVersion/nsh-embed-android.zip"
-val nshEmbedSha256 = "0ca6a19943dd2a2bbde5deb31962554875a0c6e41e157e8a350dc4931d68b888"
+val nshEmbedSha256 = "ee26cd193524c8117a3e01326942d1c3b61872ddf0dd88f1b31b57998711cf1c"
 
 val nshCacheDir = rootProject.layout.projectDirectory.dir(".cache").asFile
 val nshEmbedZip = File(nshCacheDir, "nsh-embed-android-$nshVersion.zip")

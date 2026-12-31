@@ -86,6 +86,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -653,7 +654,7 @@ internal fun resolveNodeInteractionRouting(
     node: NodeState,
     selfAcceptsPointer: Boolean,
 ): NodeInteractionRouting {
-    if (!selfAcceptsPointer) {
+    if (!selfAcceptsPointer || node.viewProps?.disabled == true) {
         return NodeInteractionRouting(
             attachSpatialHoverChrome = false,
             attachHoverObserver = false,
@@ -1749,6 +1750,7 @@ private fun RenderInputNode(
     inFrostedGlassContext: Boolean = false,
 ) {
     val cfg = node.inputConfig
+    val canEdit = (cfg?.editable ?: true) && !pointerEventsBlocked && node.viewProps?.disabled != true
     var localText by remember(node.id) { mutableStateOf(node.inputValue) }
     var editCounter by remember(node.id) { mutableStateOf(node.inputEventCount) }
     val focusRequester = remember(node.id) { FocusRequester() }
@@ -1761,8 +1763,8 @@ private fun RenderInputNode(
         }
     }
 
-    LaunchedEffect(node.id, cfg?.autoFocus) {
-        if (cfg?.autoFocus == true && !autoFocused && !pointerEventsBlocked) {
+    LaunchedEffect(node.id, cfg?.autoFocus, canEdit) {
+        if (cfg?.autoFocus == true && !autoFocused && canEdit) {
             autoFocused = true
             runCatching { focusRequester.requestFocus() }
         }
@@ -1771,7 +1773,7 @@ private fun RenderInputNode(
     val focusTrigger = node.focusTrigger
     var appliedFocusTrigger by remember(node.id) { mutableIntStateOf(0) }
     LaunchedEffect(node.id, focusTrigger) {
-        if (focusTrigger != 0 && focusTrigger != appliedFocusTrigger) {
+        if (canEdit && focusTrigger != 0 && focusTrigger != appliedFocusTrigger) {
             appliedFocusTrigger = focusTrigger
             runCatching { focusRequester.requestFocus() }
         }
@@ -1812,13 +1814,14 @@ private fun RenderInputNode(
             editCounter += 1
             SpatialJniBridge.dispatchChangeText(session.nshView, node.id, limited, editCounter)
         },
-        enabled = (cfg?.editable ?: true) && !pointerEventsBlocked,
+        enabled = canEdit,
         singleLine = !(cfg?.multiline ?: false),
         textStyle = TextStyle(
             color = textColor,
             fontSize = fontSize,
             fontWeight = weight,
             fontStyle = fontStyle,
+            lineHeight = cfg?.lineHeightSp?.takeIf { it > 0f }?.sp ?: TextUnit.Unspecified,
             shadow = if (inputPaintStyle.textApplyEtchedShadow) etchedShadow else null,
         ),
         cursorBrush = SolidColor(textColor),

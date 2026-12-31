@@ -14,11 +14,16 @@ public final class SpatialJniBridge {
     private SpatialJniBridge() {}
 
     public static NshProtocolVersion runtimeProtocolVersion() {
-        return SpatialEnvironment.defaultProtocol();
+        return SpatialRuntimeAbi.protocol();
     }
 
     public static void checkRuntimeProtocol(NshProtocolVersion version) {
-        SpatialEnvironment.checkProtocol(version);
+        NshProtocolVersion runtime = runtimeProtocolVersion();
+        boolean legacy = version == NshProtocolVersion.V0_8_1 && runtime == NshProtocolVersion.V0_9_0;
+        if (version != runtime && !legacy) {
+            throw new IllegalArgumentException("NSH mount protocol " + version + " is incompatible with the "
+                + runtime + " Android runtime");
+        }
     }
 
     /**
@@ -255,7 +260,7 @@ public final class SpatialJniBridge {
         float[] floats = new float[]{pageXDp, pageYDp, localXDp, localYDp, 1f, 0f, 0f, 0f, 0f, 0f};
         double[] history = new double[0];
         boolean[] changed = new boolean[]{true};
-        Native.touch(h, phase, ids, targets, pathLens, flatPaths, floats, history, changed, uptimeMs, 0);
+        SpatialRuntimeAbi.touch(h, phase, ids, targets, pathLens, flatPaths, floats, history, changed, uptimeMs);
     }
 
     public static void dispatchDialogResult(NshView view, int dialogId, int buttonIndex) {
